@@ -15,6 +15,15 @@ database this project needs.
 Ingestion writes through save(); the document researcher reads through
 search(). The store sits in graph/ because runs read it, and ingestion in app/
 uses it from outside (choice C): imports point from app/ to graph/, never back.
+
+CONCEPT: local-embeddings, decision 5 (D-69). Vectors are tied to the model
+that made them: a vector is comparable only with vectors from the same model.
+The store knows the model the project embeds with now (VRE_EMBED_MODEL). A
+fingerprint matches only a document embedded with it, so a file embedded with
+an older model is embedded again instead of returned stale; reading a document
+embedded with another model is refused, naming both. Checking the vector
+length alone caught Mistral's 1,024 against BGE's 384, but with a message
+about numbers, and it would miss two models of the same size.
 """
 
 import json
@@ -102,8 +111,10 @@ def normalised_vectors(vectors: list[list[float]]) -> np.ndarray:
 class DocumentStore:
     """Writes documents in one step and searches only the documents asked for."""
 
-    def __init__(self, vectors_dir: Path | None = None) -> None:
+    def __init__(self, vectors_dir: Path | None = None, embedding_model: str | None = None) -> None:
         self.vectors_dir = vectors_dir or default_vectors_dir()
+        # The model the project embeds questions with now (decision 5).
+        self.embedding_model = embedding_model or settings.vre_embed_model
         # Loaded documents, kept in memory: a document never changes once its
         # folder exists, so an index read once stays correct.
         self._loaded_documents: dict[str, tuple[faiss.Index, list[StoredChunk]]] = {}
@@ -178,7 +189,10 @@ class DocumentStore:
     def find_by_fingerprint(self, fingerprint: str) -> StoredDocument | None:
         """The stored document whose file had these bytes, if there is one (decision 5).
 
-        Unfinished saves are skipped: they are not documents yet.
+        Only a document embedded with the current model counts (local-embeddings,
+        decision 5): the same file embedded with an older model is not a match,
+        so ingesting it again embeds it with the current one. Unfinished saves
+        are skipped: they are not documents yet.
         """
         if not self.vectors_dir.is_dir():
             return None
@@ -188,7 +202,10 @@ class DocumentStore:
             stored_document = StoredDocument.model_validate_json(
                 document_file.read_text(encoding="utf-8")
             )
-            if stored_document.fingerprint == fingerprint:
+            if (
+                stored_document.fingerprint == fingerprint
+                and stored_document.embedding_model == self.embedding_model
+            ):
                 return stored_document
         return None
 
@@ -258,6 +275,13 @@ class DocumentStore:
         """A document's index and chunks, read from disk the first time only."""
         if document_id not in self._loaded_documents:
             stored_document = self.load_document(document_id)
+            if stored_document.embedding_model != self.embedding_model:
+                # Its vectors cannot be compared with this model's (decision 5).
+                raise DocumentStoreError(
+                    f"{document_id!r} ({stored_document.file_name}) was embedded with "
+                    f"{stored_document.embedding_model}, but questions are embedded with "
+                    f"{self.embedding_model}; ingest the file again"
+                )
             document_dir = self.document_dir(document_id)
             vector_index = faiss.read_index(str(document_dir / INDEX_FILE_NAME))
             chunk_lines = (document_dir / CHUNKS_FILE_NAME).read_text(encoding="utf-8")
