@@ -17,11 +17,16 @@ Gemini sends no limit headers: its free-tier numbers are on AI Studio's rate
 limit page, and a refusal names its quota. Mistral reports its limits in the
 `x-ratelimit-*` headers of every reply, so for Mistral the requests go over
 plain HTTP and the headers are printed, with the throttle setting at 80% of
-a per-minute limit (D-43). The embedding model is checked while it is still
-Mistral's (until concept local-embeddings). Keys are read from `.env` through
-settings and are never printed.
+a per-minute limit (D-43). Keys are read from `.env` through settings and are
+never printed.
+
+CONCEPT: local-embeddings (D-69). The embedding model runs on this machine,
+so it has no limits to check: the script embeds one text and prints the
+vector's length and the time taken. The first run on a machine includes the
+model's one download (about 67 MB) into data/models/.
 """
 
+import asyncio
 import sys
 import time
 from collections.abc import Mapping
@@ -36,6 +41,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from graph.llm import (  # noqa: E402
     RATE_LIMIT_HEADER_PREFIX,
+    ModelGateway,
     build_configured_chat_model,
     daily_quota_used_up,
     http_status_of,
@@ -108,11 +114,9 @@ def chat_models_to_check(chat_model: str, writer_model: str) -> list[tuple[str, 
     ]
 
 
-def checks_to_run(
-    chat_model: str, writer_model: str, embed_model: str
-) -> list[tuple[str, str, dict]]:
-    """Mistral's checks over plain HTTP, one tiny request per model: (label, API path, body)."""
-    checks = [
+def checks_to_run(chat_model: str, writer_model: str) -> list[tuple[str, str, dict]]:
+    """Mistral's chat checks over plain HTTP, one tiny request per model: (label, path, body)."""
+    return [
         (
             label,
             "/chat/completions",
@@ -124,8 +128,6 @@ def checks_to_run(
         )
         for label, model_name in chat_models_to_check(chat_model, writer_model)
     ]
-    checks.append(("embeddings", "/embeddings", {"model": embed_model, "input": ["OK"]}))
-    return checks
 
 
 def run_checks(
@@ -171,15 +173,31 @@ def check_chat_model(chat_model: BaseChatModel, label: str, model_name: str) -> 
     return [f"{label} ({model_name}): answered {answer!r} in {elapsed_seconds:.1f} s"]
 
 
+async def check_local_embeddings(gateway: ModelGateway) -> list[str]:
+    """Embed one text with the local model: the vector's length and the time taken.
+
+    The first run on a machine includes the model's download and load.
+    """
+    model_name = gateway.model_names_by_tier["embed"]
+    started_at = time.perf_counter()
+    try:
+        (vector,) = await gateway.embed([CHECK_PROMPT], prompt_id="CHECK-EMBED")
+    except Exception as error:
+        return [f"embeddings ({model_name}, local): failed", f"  {str(error)[:MESSAGE_CHARS]}"]
+    elapsed_seconds = time.perf_counter() - started_at
+    return [
+        f"embeddings ({model_name}, local): {len(vector)} numbers a vector in "
+        f"{elapsed_seconds:.1f} s (no limits: it runs on this machine)"
+    ]
+
+
 def check_configured_vendor() -> list[str]:
-    """The checks for VRE_CHAT_PROVIDER, then the embedding model."""
+    """The chat checks for VRE_CHAT_PROVIDER."""
     provider = settings.vre_chat_provider
     lines = [f"chat vendor: {provider}"]
     if provider == "mistralai":
         # Mistral's replies carry its limits as headers: read them over plain HTTP.
-        mistral_checks = checks_to_run(
-            settings.vre_chat_model, settings.vre_writer_model, settings.vre_embed_model
-        )
+        mistral_checks = checks_to_run(settings.vre_chat_model, settings.vre_writer_model)
         with httpx.Client(base_url=MISTRAL_API_URL, timeout=REQUEST_TIMEOUT_SECONDS) as client:
             return lines + run_checks(
                 client, settings.chat_api_key().get_secret_value(), mistral_checks
@@ -190,21 +208,13 @@ def check_configured_vendor() -> list[str]:
     ):
         lines += check_chat_model(build_configured_chat_model(model_name), label, model_name)
     lines.append(LIMITS_PAGE_BY_PROVIDER[provider])
-
-    # The embeddings stay Mistral's until concept local-embeddings.
-    if settings.mistral_api_key is None:
-        lines.append(f"embeddings ({settings.vre_embed_model}): skipped, no MISTRAL_API_KEY")
-        return lines
-    embed_check = [
-        ("embeddings", "/embeddings", {"model": settings.vre_embed_model, "input": ["OK"]})
-    ]
-    with httpx.Client(base_url=MISTRAL_API_URL, timeout=REQUEST_TIMEOUT_SECONDS) as client:
-        lines += run_checks(client, settings.mistral_api_key.get_secret_value(), embed_check)
     return lines
 
 
 def main() -> None:
-    print("\n".join(check_configured_vendor()))
+    lines = check_configured_vendor()
+    lines += asyncio.run(check_local_embeddings(ModelGateway()))
+    print("\n".join(lines))
 
 
 if __name__ == "__main__":
