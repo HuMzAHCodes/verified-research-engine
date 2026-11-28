@@ -6,9 +6,14 @@ CONCEPT: document-ingestion, "What we measured". Runs only on request
 
 It ingests into the real store, data/vectors/, so the document is there for
 concept 3 and the Phase 4 notebook. The first run embeds the report (about 34
-requests); every later run finds the same fingerprint and embeds nothing.
-Either way it then asks one question (one more request) and prints the three
-closest chunks with their pages, as a first look at retrieval quality.
+batches); every later run finds the same fingerprint and embeds nothing.
+Either way it then asks one question and prints the three closest chunks with
+their pages, as a first look at retrieval quality.
+
+CONCEPT: local-embeddings, decision 7 (D-69). The embeddings run on this
+machine: the first run with the local model embeds the report again, because
+the copy embedded with mistral-embed no longer matches (decision 5), and its
+time is the number to compare with Mistral's 87 s.
 """
 
 import math
@@ -37,16 +42,16 @@ async def test_the_annual_report_is_ingested_and_searchable():
     result = await IngestionService(gateway, store).ingest(ANNUAL_REPORT_PATH)
 
     document = result.document
-    all_chunks = store.search([document.document_id], [1.0] + [0.0] * 1023, k=document.chunk_count)
+    all_chunks = store.chunks(document.document_id)
     chunk_lengths = sorted(len(chunk.text) for chunk in all_chunks)
     if result.already_stored:
         print(f"\nalready stored as {document.document_id}: nothing embedded")
     else:
-        embedding_requests = math.ceil(document.chunk_count / settings.vre_embed_batch_size)
+        embedding_batches = math.ceil(document.chunk_count / settings.vre_embed_batch_size)
         print(
-            f"\ningested {document.file_name}: {document.page_count} pages, "
-            f"{document.chunk_count} chunks, {embedding_requests} embedding requests, "
-            f"{result.seconds:.1f} s"
+            f"\ningested {document.file_name} with {document.embedding_model}: "
+            f"{document.page_count} pages, {document.chunk_count} chunks, "
+            f"{embedding_batches} embedding batches, {result.seconds:.1f} s"
         )
     print(
         f"chunk length: shortest {chunk_lengths[0]}, median "
