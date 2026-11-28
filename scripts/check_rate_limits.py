@@ -40,15 +40,17 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from graph.llm import (  # noqa: E402
-    RATE_LIMIT_HEADER_PREFIX,
     ModelGateway,
     build_configured_chat_model,
     daily_quota_used_up,
-    http_status_of,
     rate_limit_report,
-    retry_after_seconds,
 )
 from settings import settings  # noqa: E402
+from shared.vendor_errors import (  # noqa: E402
+    RATE_LIMIT_HEADER_PREFIX,
+    http_status_of,
+    retry_after_seconds,
+)
 
 MISTRAL_API_URL = "https://api.mistral.ai/v1"
 REQUEST_TIMEOUT_SECONDS = 30
