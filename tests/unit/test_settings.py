@@ -20,6 +20,8 @@ checked at start-up; only the chosen vendor's key is required; the models
 default to one pinned Gemini Flash-Lite model per tier.
 """
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -194,21 +196,23 @@ def test_a_bad_pdf_parser_mcp_url_stops_the_program(monkeypatch, bad_value, expe
     assert "vre_pdf_parser_mcp_url" in str(raised.value)
 
 
-def test_embedding_rate_and_batch_size_default_to_the_agreed_values(monkeypatch):
-    for variable in ("VRE_EMBED_RPS", "VRE_EMBED_BATCH_SIZE"):
+def test_the_local_embedding_model_and_batch_size_default_to_the_agreed_values(monkeypatch):
+    for variable in ("VRE_EMBED_MODEL", "VRE_EMBED_BATCH_SIZE", "VRE_DATA_DIR"):
         monkeypatch.delenv(variable, raising=False)
 
     defaults = Settings(_env_file=None)
 
-    # 80% of mistral-embed's 1 request a second; 32 chunks a request (D-48).
-    assert defaults.vre_embed_rps == 0.8
+    # D-69: the pinned local model, its files inside data/; 32 texts a batch (D-48).
+    assert defaults.vre_embed_model == "BAAI/bge-small-en-v1.5"
+    assert defaults.embed_cache_dir == Path("data") / "models"
     assert defaults.vre_embed_batch_size == 32
+    # D-48's rate went with Mistral's embeddings: a local model has no limiter.
+    assert not hasattr(defaults, "vre_embed_rps")
 
 
 @pytest.mark.parametrize(
     ("variable", "bad_value"),
     [
-        ("VRE_EMBED_RPS", "0"),
         ("VRE_EMBED_BATCH_SIZE", "0"),
         ("VRE_EMBED_BATCH_SIZE", "500"),
     ],
