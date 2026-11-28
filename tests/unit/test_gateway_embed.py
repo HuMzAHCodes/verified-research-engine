@@ -1,42 +1,42 @@
-"""Scripted tests of the gateway's embed tier: batching, retries, budget, no network.
+"""Scripted tests of the gateway's embeddings and the local model: no network, no download.
 
-CONCEPT: document-ingestion, decision 3 and choice B (D-48). gateway.embed()
-sends VRE_EMBED_BATCH_SIZE texts per request through the embedding model's own
-limiter, the same transport retry as chat calls, and the run's budget. A
-failure after the retries returns no vectors at all (decision 4). The real
-embeddings client is built so that it never retries or re-splits a batch by
-itself ("What the experiment found").
+CONCEPT: document-ingestion, choice B (D-48). gateway.embed() sends
+VRE_EMBED_BATCH_SIZE texts per batch and returns one vector per text, in
+order; a failure returns no vectors at all (TC-DOC-06).
 
-CONCEPT: document-ingestion, D-49. Up to three batches wait for their replies
-at once. Replies that finish out of order still come back in order, a batch
-that fails for good cancels the others, and progress is logged per batch.
-Tests of several batches never rely on which batch arrives first.
+CONCEPT: local-embeddings, decisions 3 and 4 (D-69). The model runs on this
+machine, so the gateway gives it no budget, no limiter, and no retry: a
+failure is a bug and fails at once. Batches go one after another. The model
+(graph/local_embeddings.py) is loaded once per process, on first use, even
+when two branches embed at the same moment, and embeds in a worker thread.
+Here its loader is a fake: the real model is downloaded and run only by the
+live checks.
 """
 
 import asyncio
-import json
 import logging
+import threading
+import time
+from pathlib import Path
 
-import httpx
+import numpy as np
 import pytest
 from langchain_core.runnables import RunnableLambda
 
-import graph.llm
 from graph.llm import (
-    EMBED_REQUESTS_IN_FLIGHT,
     MODEL_CALL_BUDGET_KEY,
     ModelCallBudget,
-    ModelCallBudgetExceeded,
     ModelCallError,
     ModelGateway,
-    build_mistral_embeddings,
     summarise_embedding_inputs,
     summarise_embedding_outputs,
 )
+from graph.local_embeddings import LocalEmbeddings, shared_local_embeddings
 from settings import settings
 from tests.conftest import ScriptedEmbeddings, ScriptedModel, http_error, scripted_vector
 
 PROMPT_ID = "INGEST:test-document"
+CACHE_DIR = Path("data/models")
 
 
 def chunk_texts(count: int) -> list[str]:
@@ -44,32 +44,20 @@ def chunk_texts(count: int) -> list[str]:
     return [f"Chunk number {index} of the test document." for index in range(count)]
 
 
-@pytest.fixture
-def recorded_waits(monkeypatch) -> list[float]:
-    """The waits the gateway asks for before retries, recorded instead of slept."""
-    waits: list[float] = []
-
-    async def record_wait(wait_seconds: float) -> None:
-        waits.append(wait_seconds)
-
-    monkeypatch.setattr(graph.llm, "wait_before_retry", record_wait)
-    return waits
-
-
-async def test_texts_are_sent_one_batch_per_request_and_come_back_in_order(make_gateway):
+async def test_texts_are_sent_one_batch_at_a_time_and_come_back_in_order(make_gateway):
     embedding_model = ScriptedEmbeddings()
     gateway = make_gateway(embedding_model=embedding_model, embed_batch_size=32)
     texts = chunk_texts(70)
 
     vectors = await gateway.embed(texts, prompt_id=PROMPT_ID)
 
-    # 70 chunks at 32 a request: 32, 32, and the 6 left over, in any order.
-    assert sorted(len(batch) for batch in embedding_model.received_batches) == [6, 32, 32]
+    # 70 chunks at 32 a batch: 32, 32, and the 6 left over, in that order.
+    assert [len(batch) for batch in embedding_model.received_batches] == [32, 32, 6]
     # Every vector belongs to the chunk at the same position.
     assert vectors == [scripted_vector(text) for text in texts]
 
 
-async def test_no_texts_send_no_request(make_gateway):
+async def test_no_texts_send_no_batch(make_gateway):
     embedding_model = ScriptedEmbeddings()
 
     vectors = await make_gateway(embedding_model=embedding_model).embed([], prompt_id=PROMPT_ID)
@@ -82,42 +70,29 @@ async def test_the_batch_size_defaults_to_the_setting(make_gateway):
     assert make_gateway().embed_batch_size == settings.vre_embed_batch_size
 
 
-async def test_a_rate_limit_is_retried_with_the_same_batch(make_gateway, recorded_waits):
-    embedding_model = ScriptedEmbeddings(scripted_failures=[http_error(429)])
-    texts = chunk_texts(3)
-
-    vectors = await make_gateway(embedding_model=embedding_model).embed(texts, prompt_id=PROMPT_ID)
-
-    assert vectors == [scripted_vector(text) for text in texts]
-    # The retry resent exactly the batch that was refused, and nothing twice.
-    assert embedding_model.received_batches == [texts, texts]
-    assert len(recorded_waits) == 1
-
-
-async def test_tc_doc_06_failure_after_the_retries_returns_no_vectors(
-    make_gateway, recorded_waits, caplog
-):
-    caplog.set_level(logging.WARNING)
-    texts = chunk_texts(4)
-    # The second batch (texts 2 and 3) fails on every attempt; the first succeeds.
-    embedding_model = ScriptedEmbeddings(failures_by_text={texts[2]: http_error(503)})
+async def test_tc_doc_06_a_failed_batch_fails_at_once_and_returns_no_vectors(make_gateway):
+    texts = chunk_texts(6)
+    # The second batch (texts 2 and 3) fails; the first succeeded before it.
+    embedding_model = ScriptedEmbeddings(failures_by_text={texts[2]: RuntimeError("model broke")})
     gateway = make_gateway(embedding_model=embedding_model, embed_batch_size=2)
 
-    with pytest.raises(ModelCallError, match=f"{PROMPT_ID}: failed after 3 attempts"):
+    with pytest.raises(ModelCallError) as raised:
         await gateway.embed(texts, prompt_id=PROMPT_ID)
 
     # Nothing was returned, so the first batch's vectors cannot be stored on
     # their own: the caller gets all of a document's vectors or none.
-    assert embedding_model.received_batches.count(texts[:2]) == 1
-    assert embedding_model.received_batches.count(texts[2:]) == 3
-    # Each retry names the embed tier and its model (shared-throttle, decision 4).
-    assert f"{PROMPT_ID} (embed, {settings.vre_embed_model}): transient error" in caplog.text
+    assert f"{PROMPT_ID}: embedding batch 2 of 3 failed" in str(raised.value)
+    assert settings.vre_embed_model in str(raised.value)
+    assert isinstance(raised.value.__cause__, RuntimeError)
+    # No retry, and the third batch is never sent: a local failure is a bug.
+    assert embedding_model.received_batches == [texts[:2], texts[2:4]]
 
 
-async def test_a_bad_key_fails_at_once(make_gateway):
-    embedding_model = ScriptedEmbeddings(scripted_failures=[http_error(401)])
+async def test_even_a_rate_limit_shaped_error_is_not_retried(make_gateway):
+    # A local model has no vendor limit, so nothing a wait could fix.
+    embedding_model = ScriptedEmbeddings(scripted_failures=[http_error(429)])
 
-    with pytest.raises(ModelCallError, match="401"):
+    with pytest.raises(ModelCallError):
         await make_gateway(embedding_model=embedding_model).embed(
             chunk_texts(2), prompt_id=PROMPT_ID
         )
@@ -126,7 +101,7 @@ async def test_a_bad_key_fails_at_once(make_gateway):
 
 
 class ShortReplyEmbeddings(ScriptedEmbeddings):
-    """Returns one vector too few, as a broken reply might."""
+    """Returns one vector too few, as a broken model might."""
 
     async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
         return (await super().aembed_documents(texts))[:-1]
@@ -139,211 +114,47 @@ async def test_a_reply_with_the_wrong_number_of_vectors_stops(make_gateway):
         await gateway.embed(chunk_texts(3), prompt_id=PROMPT_ID)
 
 
-async def embed_in_a_run(gateway, texts: list[str], budget: ModelCallBudget) -> list[list[float]]:
-    """Embed the way a node does: inside a runnable with the run's config."""
+async def test_inside_a_run_embeddings_spend_none_of_the_budget(make_gateway):
+    # D-69: the budget caps what a run spends at a vendor; local embeddings spend nothing.
+    gateway = make_gateway(embedding_model=ScriptedEmbeddings(), embed_batch_size=2)
+    budget = ModelCallBudget(limit=1)
 
     async def node_like_step(_: object) -> list[list[float]]:
-        return await gateway.embed(texts, prompt_id=PROMPT_ID)
+        return await gateway.embed(chunk_texts(6), prompt_id=PROMPT_ID)
 
-    in_a_run = RunnableLambda(node_like_step)
-    return await in_a_run.ainvoke(None, config={"configurable": {MODEL_CALL_BUDGET_KEY: budget}})
-
-
-async def test_inside_a_run_every_embedding_request_counts_against_the_budget(make_gateway):
-    # One rate limit, then two batches: three requests in all.
-    embedding_model = ScriptedEmbeddings(scripted_failures=[http_error(429)])
-    gateway = make_gateway(embedding_model=embedding_model, embed_batch_size=2)
-    budget = ModelCallBudget(limit=3)
-
-    await embed_in_a_run(gateway, chunk_texts(4), budget)
-    assert budget.requests_sent == 3
-
-    with pytest.raises(ModelCallBudgetExceeded, match=PROMPT_ID):
-        await embed_in_a_run(gateway, chunk_texts(1), budget)
-
-
-def test_the_embed_tier_has_its_own_limiter_shared_by_every_gateway():
-    first_gateway = ModelGateway(
-        decision_model=ScriptedModel(),
-        writer_model=ScriptedModel(),
-        embedding_model=ScriptedEmbeddings(),
-    )
-    second_gateway = ModelGateway(
-        decision_model=ScriptedModel(),
-        writer_model=ScriptedModel(),
-        embedding_model=ScriptedEmbeddings(),
+    vectors = await RunnableLambda(node_like_step).ainvoke(
+        None, config={"configurable": {MODEL_CALL_BUDGET_KEY: budget}}
     )
 
-    embed_limiter = first_gateway.rate_limiters_by_tier["embed"]
-    # Its own bucket: embedding never slows the chat tiers, or the reverse.
-    assert embed_limiter is not first_gateway.rate_limiters_by_tier["decision"]
-    assert embed_limiter is not first_gateway.rate_limiters_by_tier["writer"]
-    # Shared: ingestion and a run's question embeddings take from one bucket.
-    assert embed_limiter is second_gateway.rate_limiters_by_tier["embed"]
-    # At 80% of mistral-embed's 1 request a second (D-48).
-    assert embed_limiter.requests_per_second == settings.vre_embed_rps
+    assert len(vectors) == 6
+    assert budget.requests_sent == 0
 
 
-def test_the_real_client_never_retries_or_resplits_a_batch_by_itself():
-    embeddings_client = build_mistral_embeddings(settings.vre_embed_model)
+def test_the_embedding_model_has_no_limiter():
+    gateway = ModelGateway(decision_model=ScriptedModel(), writer_model=ScriptedModel())
 
-    # max_retries=None: the client's retry decorator returns the function
-    # unchanged, so the gateway's retry is the only one.
-    assert embeddings_client._retry(len) is len
-    # The local tokenizer counts each text as one token, so even 128 chunks
-    # of 600 characters stay one batch (the client splits above 16,000 tokens).
-    long_chunks = ["revenue backlog " * 37] * 128
-    assert len(list(embeddings_client._get_batches(long_chunks))) == 1
+    assert set(gateway.rate_limiters_by_tier) == {"decision", "writer"}
 
 
-async def test_the_real_client_sends_one_http_request_per_batch(make_gateway):
-    # The real client, with its network replaced by a recorder: the same
-    # check as the experiment before this concept was written.
-    request_sizes: list[int] = []
+def test_by_default_every_gateway_shares_the_one_local_model():
+    first_gateway = ModelGateway(decision_model=ScriptedModel(), writer_model=ScriptedModel())
+    second_gateway = ModelGateway(decision_model=ScriptedModel(), writer_model=ScriptedModel())
 
-    def answer_embedding_request(request: httpx.Request) -> httpx.Response:
-        texts = json.loads(request.content)["input"]
-        request_sizes.append(len(texts))
-        return httpx.Response(200, json={"data": [{"embedding": [0.5] * 4} for _ in texts]})
-
-    embeddings_client = build_mistral_embeddings(settings.vre_embed_model)
-    embeddings_client.async_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(answer_embedding_request),
-        base_url="https://api.mistral.ai/v1/",
-    )
-    gateway = make_gateway(embedding_model=embeddings_client, embed_batch_size=32)
-
-    vectors = await gateway.embed(["word " * 120] * 64, prompt_id=PROMPT_ID)
-
-    assert request_sizes == [32, 32]
-    assert len(vectors) == 64
+    assert isinstance(first_gateway.embedding_model, LocalEmbeddings)
+    assert first_gateway.embedding_model is second_gateway.embedding_model
+    assert first_gateway.embedding_model.model_name == settings.vre_embed_model
+    # Inside data/, which git ignores (decision 2).
+    assert first_gateway.embedding_model.cache_dir == settings.vre_data_dir / "models"
 
 
 def test_a_trace_shows_the_texts_and_vector_counts_not_the_vectors():
     traced_inputs = summarise_embedding_inputs(
-        {"embedding_model": object(), "model_name": "mistral-embed", "texts": ["a", "b"]}
+        {"embedding_model": object(), "model_name": "BAAI/bge-small-en-v1.5", "texts": ["a", "b"]}
     )
-    traced_outputs = summarise_embedding_outputs([[0.1] * 1024] * 32)
+    traced_outputs = summarise_embedding_outputs([[0.1] * 384] * 32)
 
-    assert traced_inputs == {"model": "mistral-embed", "texts": ["a", "b"]}
-    assert traced_outputs == {"vector_count": 32, "dimensions": 1024}
-
-
-# --- D-49: batches in flight ---------------------------------------------
-
-
-class SlowEmbeddings(ScriptedEmbeddings):
-    """Answers each batch after a delay, and records how many wait at once."""
-
-    def __init__(
-        self,
-        delay_seconds_by_first_text: dict[str, float],
-        default_delay_seconds: float = 0.05,
-        **kwargs,
-    ) -> None:
-        super().__init__(**kwargs)
-        self.delay_seconds_by_first_text = delay_seconds_by_first_text
-        self.default_delay_seconds = default_delay_seconds
-        self.batches_waiting = 0
-        self.most_batches_waiting = 0
-        self.completed_batches: list[list[str]] = []
-
-    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
-        self.batches_waiting += 1
-        self.most_batches_waiting = max(self.most_batches_waiting, self.batches_waiting)
-        try:
-            await asyncio.sleep(
-                self.delay_seconds_by_first_text.get(texts[0], self.default_delay_seconds)
-            )
-            vectors = await super().aembed_documents(texts)
-            self.completed_batches.append(list(texts))
-            return vectors
-        finally:
-            self.batches_waiting -= 1
-
-
-class LastBatchFirstEmbeddings(ScriptedEmbeddings):
-    """The first batch waits until the last batch has finished: the order is set by an event.
-
-    Outside test review at the Phase 4 close (F-15): the test this replaces
-    set the order with sleeps of 0.3, 0.15, and 0 s under a limiter that
-    releases a batch about every 0.1 s, a margin a busy machine could lose.
-    """
-
-    def __init__(self, first_text: str, last_text: str) -> None:
-        super().__init__()
-        self.first_text = first_text
-        self.last_text = last_text
-        self.last_batch_done = asyncio.Event()
-        self.completed_batches: list[list[str]] = []
-
-    async def aembed_documents(self, texts: list[str]) -> list[list[float]]:
-        if texts[0] == self.first_text:
-            # A time limit, so a broken gateway fails the test instead of hanging it.
-            await asyncio.wait_for(self.last_batch_done.wait(), timeout=5)
-        vectors = await super().aembed_documents(texts)
-        self.completed_batches.append(list(texts))
-        if texts[0] == self.last_text:
-            self.last_batch_done.set()
-        return vectors
-
-
-async def test_replies_that_finish_out_of_order_come_back_in_order(make_gateway):
-    texts = chunk_texts(6)
-    embedding_model = LastBatchFirstEmbeddings(first_text=texts[0], last_text=texts[4])
-    gateway = make_gateway(embedding_model=embedding_model, embed_batch_size=2)
-
-    vectors = await gateway.embed(texts, prompt_id=PROMPT_ID)
-
-    finish_order = embedding_model.completed_batches
-    # Only this order is fixed; when the middle batch finishes depends on when
-    # the limiter releases it (asserting it last failed 1 run in 9).
-    assert finish_order.index(texts[4:]) < finish_order.index(texts[:2])  # last before first
-    assert vectors == [scripted_vector(text) for text in texts]  # still in order
-
-
-async def test_a_dropped_connection_resends_the_same_batch(make_gateway, recorded_waits):
-    # CONCEPT: document-ingestion, outside test review F-7: a network blip on
-    # an embedding request is retried with the same texts.
-    embedding_model = ScriptedEmbeddings(scripted_failures=[httpx.ConnectError("reset")])
-    texts = chunk_texts(2)
-
-    vectors = await make_gateway(embedding_model=embedding_model).embed(texts, prompt_id=PROMPT_ID)
-
-    assert embedding_model.received_batches == [texts, texts]
-    assert vectors == [scripted_vector(text) for text in texts]
-    assert len(recorded_waits) == 1
-
-
-async def test_no_more_than_three_batches_wait_at_once(make_gateway):
-    # Each reply takes 0.5 s, far longer than the test limiter's polling
-    # (0.1 s): with 0.05 s, a batch could finish before the third one was
-    # released, and the test failed now and then in the full suite (What broke).
-    embedding_model = SlowEmbeddings(delay_seconds_by_first_text={}, default_delay_seconds=0.5)
-    gateway = make_gateway(embedding_model=embedding_model, embed_batch_size=1)
-
-    await gateway.embed(chunk_texts(5), prompt_id=PROMPT_ID)
-
-    assert EMBED_REQUESTS_IN_FLIGHT == 3
-    assert embedding_model.most_batches_waiting == EMBED_REQUESTS_IN_FLIGHT
-
-
-async def test_a_batch_that_fails_for_good_cancels_the_batches_in_flight(make_gateway):
-    texts = chunk_texts(3)
-    # Batch 1 fails at once (a bad key is not retried); batches 2 and 3 are slow.
-    embedding_model = SlowEmbeddings(
-        delay_seconds_by_first_text={texts[0]: 0.0, texts[1]: 2.0, texts[2]: 2.0},
-        failures_by_text={texts[0]: http_error(401)},
-    )
-    gateway = make_gateway(embedding_model=embedding_model, embed_batch_size=1)
-    started_at = asyncio.get_running_loop().time()
-
-    with pytest.raises(ModelCallError, match="401"):
-        await gateway.embed(texts, prompt_id=PROMPT_ID)
-
-    # The slow batches were cancelled, not waited for.
-    assert asyncio.get_running_loop().time() - started_at < 1.0
-    assert embedding_model.completed_batches == []
+    assert traced_inputs == {"model": "BAAI/bge-small-en-v1.5", "texts": ["a", "b"]}
+    assert traced_outputs == {"vector_count": 32, "dimensions": 384}
 
 
 async def test_progress_is_logged_for_every_batch(make_gateway, caplog):
@@ -354,3 +165,99 @@ async def test_progress_is_logged_for_every_batch(make_gateway, caplog):
 
     for finished_batches in (1, 2, 3):
         assert f"{PROMPT_ID}: embedded batch {finished_batches} of 3" in caplog.text
+
+
+# --- The local model, with a fake loader ---------------------------------
+
+
+class FakeFastembedModel:
+    """Stands in for fastembed's TextEmbedding: numpy vectors, one per text.
+
+    Records the thread each call ran on and the batch size it was given.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[list[str], int, str]] = []
+
+    def embed(self, texts: list[str], batch_size: int):
+        self.calls.append((list(texts), batch_size, threading.current_thread().name))
+        for text in texts:
+            yield np.array([len(text), 1.0, 0.5], dtype=np.float32)
+
+
+class CountingLoader:
+    """A loader that counts its calls and can be made slow, to provoke a race."""
+
+    def __init__(self, delay_seconds: float = 0.0) -> None:
+        self.delay_seconds = delay_seconds
+        self.loads: list[tuple[str, Path]] = []
+        self.model = FakeFastembedModel()
+
+    def __call__(self, model_name: str, cache_dir: Path) -> FakeFastembedModel:
+        self.loads.append((model_name, cache_dir))
+        time.sleep(self.delay_seconds)
+        return self.model
+
+
+def test_vectors_come_back_as_plain_floats_one_per_text():
+    loader = CountingLoader()
+    local_model = LocalEmbeddings("BAAI/bge-small-en-v1.5", CACHE_DIR, load_model=loader)
+
+    vectors = local_model.embed_documents(["ab", "abcd"])
+
+    # numpy float32 arrays become plain lists of Python floats, for FAISS and the trace.
+    assert vectors == [[2.0, 1.0, 0.5], [4.0, 1.0, 0.5]]
+    assert all(type(number) is float for vector in vectors for number in vector)
+    # The gateway already cut the batch, so fastembed takes it whole.
+    assert loader.model.calls[0][1] == 2
+    assert local_model.embed_query("abc") == [3.0, 1.0, 0.5]
+
+
+def test_no_texts_load_nothing():
+    loader = CountingLoader()
+    local_model = LocalEmbeddings("BAAI/bge-small-en-v1.5", CACHE_DIR, load_model=loader)
+
+    assert local_model.embed_documents([]) == []
+    assert loader.loads == []
+
+
+def test_the_model_is_loaded_on_first_use_and_only_once():
+    loader = CountingLoader()
+    local_model = LocalEmbeddings("BAAI/bge-small-en-v1.5", CACHE_DIR, load_model=loader)
+
+    # Building it loads nothing: importing or constructing the gateway stays fast.
+    assert loader.loads == []
+    local_model.embed_documents(["one"])
+    local_model.embed_documents(["two"])
+
+    assert loader.loads == [("BAAI/bge-small-en-v1.5", CACHE_DIR)]
+
+
+async def test_two_branches_embedding_at_once_load_the_model_once():
+    # A slow load gives the second branch time to arrive while the first loads.
+    loader = CountingLoader(delay_seconds=0.2)
+    local_model = LocalEmbeddings("BAAI/bge-small-en-v1.5", CACHE_DIR, load_model=loader)
+
+    await asyncio.gather(
+        local_model.aembed_documents(["first branch"]),
+        local_model.aembed_documents(["second branch"]),
+    )
+
+    assert len(loader.loads) == 1
+
+
+async def test_embedding_runs_in_a_worker_thread():
+    loader = CountingLoader()
+    local_model = LocalEmbeddings("BAAI/bge-small-en-v1.5", CACHE_DIR, load_model=loader)
+
+    await local_model.aembed_documents(["off the event loop"])
+
+    thread_name = loader.model.calls[0][2]
+    assert thread_name != threading.main_thread().name
+
+
+def test_the_process_has_one_local_model_per_name_and_folder():
+    same = shared_local_embeddings("model-a", CACHE_DIR)
+
+    assert shared_local_embeddings("model-a", CACHE_DIR) is same
+    assert shared_local_embeddings("model-b", CACHE_DIR) is not same
