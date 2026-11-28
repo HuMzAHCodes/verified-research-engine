@@ -25,7 +25,13 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from settings import DEFAULT_PDF_PARSER_MCP_URL, DEFAULT_SEARCH_MCP_URL, Settings, settings
+from settings import (
+    DEFAULT_CITATION_CHECKER_MCP_URL,
+    DEFAULT_PDF_PARSER_MCP_URL,
+    DEFAULT_SEARCH_MCP_URL,
+    Settings,
+    settings,
+)
 
 
 def test_api_keys_are_hidden_when_settings_are_printed():
@@ -194,6 +200,20 @@ def test_a_bad_pdf_parser_mcp_url_stops_the_program(monkeypatch, bad_value, expe
     # The message names this setting's own default, not search-mcp's.
     assert DEFAULT_PDF_PARSER_MCP_URL in str(raised.value)
     assert "vre_pdf_parser_mcp_url" in str(raised.value)
+
+
+def test_citation_checker_mcp_url_defaults_to_the_local_server(monkeypatch):
+    # CONCEPT: claim-verification, D-71: port 8767, beside the other two servers.
+    monkeypatch.delenv("VRE_CITATION_CHECKER_MCP_URL", raising=False)
+    assert Settings(_env_file=None).vre_citation_checker_mcp_url == DEFAULT_CITATION_CHECKER_MCP_URL
+    assert DEFAULT_CITATION_CHECKER_MCP_URL == "http://127.0.0.1:8767/mcp"
+
+
+def test_a_bad_citation_checker_mcp_url_stops_the_program_naming_its_default(monkeypatch):
+    monkeypatch.setenv("VRE_CITATION_CHECKER_MCP_URL", "127.0.0.1:8767/mcp")
+    with pytest.raises(ValidationError, match="http:// or https://") as raised:
+        Settings(_env_file=None)
+    assert DEFAULT_CITATION_CHECKER_MCP_URL in str(raised.value)
 
 
 def test_the_local_embedding_model_and_batch_size_default_to_the_agreed_values(monkeypatch):
