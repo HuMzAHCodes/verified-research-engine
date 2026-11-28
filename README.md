@@ -2,7 +2,7 @@
 
 Verified Research Engine (VRE) writes sourced research briefs. You give it a topic, and optionally your own PDF documents; it splits the topic into questions, answers each one from public web pages, your documents, or both, and writes a brief in which every factual sentence cites a passage copied word for word from the page it came from.
 
-> **Status: in development. Phase 4 of 12 is complete.**
+> **Status: in development. Phase 4 of 12 is complete; Phase 5 has started.** At the Phase 5 opening the model vendor, Mistral, stopped offering API access on its free plan. The chat models moved to the Gemini API's free tier and the embeddings to the machine that runs the project, with one layer of code changed; every Phase 2 to 4 check passed again on the new models.
 > Today a topic and your PDFs go in and a cited brief comes out. Web pages are read through the project's own MCP server; documents are read by a second MCP server, stored, and searched by a Self-RAG subgraph that checks its own answers; document sources are cited by page. Every cited passage is checked in code to occur on its page; whether each sentence is supported by its passage is checked from Phase 5. Human approval and the API arrive in later phases (see [Roadmap](#roadmap)).
 
 When finished, VRE will differ from a general AI report writer in three ways:
@@ -32,11 +32,11 @@ Each brief's header lists the prompt versions, the models, and the run numbers t
 your PDF in data/uploads/
   -> pdf-parser-mcp     reads the text of each page (MCP over HTTP)
   -> chunks             at most 600 characters, inside one page, each an exact slice of the page text
-  -> mistral-embed      one request per 32 chunks, up to three waiting at once
+  -> bge-small-en-v1.5  embedded on this machine (fastembed), 32 chunks a batch; no key, no quota
   -> store              one FAISS index per document, with each chunk's page, in data/vectors/
 ```
 
-A file already stored is recognised by its fingerprint and not embedded again.
+A file already stored is recognised by its fingerprint and not embedded again, unless it was embedded with a different model: vectors are only comparable with vectors from the same model, so the store refuses to mix them.
 
 **Every run:**
 
@@ -83,7 +83,8 @@ The graph never imports a search, page-reading, or PDF library: it reaches tools
 | Every model call goes through one gateway: retries, trace tags, and the limits below | `graph/llm.py` |
 | Each model has its own rate limit, at 80% of the provider's, shared by the whole process; a refused request is retried after a randomised wait | `graph/llm.py` |
 | A run's request budget is sized to its plan (every designed cap reached, one schema retry per call), never above 200, so a loop cannot keep spending | `graph/run_budget.py`, `graph/llm.py` |
-| A model's limit is read from its replies, not from a console page; a refused request waits for the next minute and logs the limits the provider reports | `graph/llm.py` |
+| The model vendor is a setting, and every vendor's refusals are read one way: a per-minute limit waits the time the vendor names, a used-up daily quota stops the run at once with a plain reason, and the vendor's own retries are switched off so one layer counts every attempt | `graph/llm.py`, `settings.py` |
+| Embeddings run on the machine that runs the project, so stored documents never depend on a vendor's free tier | `graph/local_embeddings.py` |
 | Sub-questions are researched in parallel branches; results are kept in the planner's order, whatever order the branches finish in | `graph/supervisor.py`, `graph/state.py` |
 | Ids (`Q2`, `Q2-F1`) are assigned by code, never by the model | `graph/nodes/planner.py`, `graph/extraction.py` |
 | The model proposes; code verifies: a passage is kept only if it is on its page word for word, starting and ending on whole words and whole figures, so a cut-off "$1.2" never stands in for "$1.25 billion" | `graph/extraction.py` |
@@ -99,7 +100,7 @@ The graph never imports a search, page-reading, or PDF library: it reaches tools
 
 | Part | Choice |
 | --- | --- |
-| Models | Mistral: `voxtral-small-2507` for every call (the one model the free plan still allows at 60 requests a minute), `mistral-embed` for document chunks |
+| Models | The Gemini API's free tier, chosen by a setting (`VRE_CHAT_PROVIDER`, built with LangChain's `init_chat_model`): `gemini-3.5-flash-lite` for decisions, `gemini-3.1-flash-lite` for writing, each with its own daily quota; Groq supported as the backup. Embeddings on this machine: `BAAI/bge-small-en-v1.5` through fastembed. Until Phase 5: Mistral |
 | Orchestration | LangGraph, with the Self-RAG subgraph inside the research step |
 | Tools | `search-mcp` and `pdf-parser-mcp`, FastMCP servers (MCP over HTTP), reached through FastMCP's client |
 | Web search, page text | Tavily, inside `search-mcp`; pages read and cleaned with `trafilatura` |
@@ -112,7 +113,7 @@ Everything runs on free tiers, and every account has a spending cap: no payment 
 
 ## Run it
 
-You need Python 3.12 (installed by `uv`), [`uv`](https://docs.astral.sh/uv/), and free API keys for Mistral, Tavily, and LangSmith. Commands are for Windows PowerShell.
+You need Python 3.12 (installed by `uv`), [`uv`](https://docs.astral.sh/uv/), and free API keys for Gemini (Google AI Studio, no billing), Tavily, and LangSmith. Commands are for Windows PowerShell. The first document you ingest downloads the embedding model once (about 67 MB) into `data/models/`.
 
 ```powershell
 git clone https://github.com/HuMzAHCodes/verified-research-engine.git
@@ -123,7 +124,7 @@ Copy-Item .env.example .env
 notepad .env
 ```
 
-Fill in the three keys in `.env`. The file is ignored by git; never commit it.
+Fill in `GOOGLE_API_KEY`, `TAVILY_API_KEY`, and `LANGSMITH_API_KEY` in `.env`; the Groq and Mistral keys may stay empty. The file is ignored by git; never commit it.
 
 **Tests that need no keys and no network** (the same ones CI runs on every push):
 
@@ -147,7 +148,9 @@ uv run python -c "import asyncio; from app.ingestion import IngestionService; fr
 
 It prints the document's id. The notebook uses Symbotic's annual report (Form 10-K), saved as `data/uploads/symbotic-annual-report.pdf` and ingested by `uv run pytest tests/live/test_ingestion_live.py -m live -s`. An upload endpoint arrives with the API in Phase 8.
 
-**One real brief:** with the servers running and the annual report ingested, open `notebooks/phase_04.ipynb` in VS Code, choose the project's `.venv` as the kernel, and run all cells. It takes about two minutes: it first re-ingests the report into a temporary folder to time it, then writes a brief from the web and the report (about 35 model requests, up to 6 searches), prints the LangSmith link to its trace, and writes `notebooks/phase_04_brief.md`.
+**One real brief:** with the servers running and the annual report ingested, run `uv run pytest tests/live/test_graph_documents_live.py -m live -s`. It writes a brief from the web and the report and prints it with its run numbers: on Gemini, about 26 model requests, up to 6 searches, and about five minutes, most of it the writer.
+
+`notebooks/phase_04.ipynb` is the record of the Phase 4 run on Mistral. Its first cells time ingestion through Mistral's embeddings client, which left the code at the Phase 5 set-up, so it runs as written only at the tag `phase-04`. The Phase 5 notebook arrives at the Phase 5 close.
 
 **Live checks** against the real APIs and the running server (they spend free-tier quota):
 
@@ -170,7 +173,8 @@ app/
   ingestion.py           a PDF into stored chunks: read, chunk, embed, store
   pdf_parser_client.py   the client for pdf-parser-mcp
 graph/
-  llm.py                 model gateway: retries, limits, the run budget, embeddings
+  llm.py                 model gateway: the chat vendor, retries, limits, the run budget, embeddings
+  local_embeddings.py    the embedding model that runs on this machine
   mcp_client.py          McpToolbox: the graph's only way to reach web tools
   extraction.py          P-02 and the word-for-word checks
   document_store.py      FAISS indexes and chunks, one folder per document
@@ -188,6 +192,7 @@ mcp_servers/
   pdf_parser_mcp/        reads PDF pages, only inside data/uploads/
 scripts/
   start_mcp_servers.ps1  starts both servers and waits until they listen
+  check_rate_limits.py   one tiny request to each chat model, and one local embedding, at every phase start
   make_review_pack.py    builds the pack for the outside test review at each phase close
   make_test_inventory.py lists the tests each phase added, from the tests and git history
 tests/
