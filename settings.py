@@ -29,10 +29,15 @@ DEFAULT_SEARCH_MCP_URL = "http://127.0.0.1:8765/mcp"
 # (document-ingestion, decision 7).
 DEFAULT_PDF_PARSER_MCP_URL = "http://127.0.0.1:8766/mcp"
 
+# Where citation-checker-mcp listens while developing, beside the other two
+# (claim-verification, D-71). The critic reaches it only through this address.
+DEFAULT_CITATION_CHECKER_MCP_URL = "http://127.0.0.1:8767/mcp"
+
 # The default for each MCP address setting, used in its error messages.
 DEFAULT_MCP_URLS = {
     "vre_search_mcp_url": DEFAULT_SEARCH_MCP_URL,
     "vre_pdf_parser_mcp_url": DEFAULT_PDF_PARSER_MCP_URL,
+    "vre_citation_checker_mcp_url": DEFAULT_CITATION_CHECKER_MCP_URL,
 }
 
 # CONCEPT: chat-provider-setting, decision 2 (D-66). The chat vendors this
@@ -134,6 +139,7 @@ class Settings(BaseSettings):
     vre_data_dir: Path = Path("data")
     vre_search_mcp_url: str = DEFAULT_SEARCH_MCP_URL
     vre_pdf_parser_mcp_url: str = DEFAULT_PDF_PARSER_MCP_URL
+    vre_citation_checker_mcp_url: str = DEFAULT_CITATION_CHECKER_MCP_URL
     vre_price_per_million_tokens: float = Field(default=0.0, ge=0)
 
     @field_validator("tavily_api_key", "langsmith_api_key")
@@ -184,7 +190,7 @@ class Settings(BaseSettings):
             raise ValueError(f"{key_setting.upper()} is missing or empty; set it in .env")
         return api_key
 
-    @field_validator("vre_search_mcp_url", "vre_pdf_parser_mcp_url")
+    @field_validator("vre_search_mcp_url", "vre_pdf_parser_mcp_url", "vre_citation_checker_mcp_url")
     @classmethod
     def require_http_address(cls, server_url: str, field_info: ValidationInfo) -> str:
         """Check an MCP server address at start-up, not at the first tool call.
