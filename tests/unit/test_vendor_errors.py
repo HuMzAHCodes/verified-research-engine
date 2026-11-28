@@ -15,6 +15,7 @@ import httpx
 import pytest
 from google.genai import errors as google_errors
 from langchain_core.exceptions import ModelTimeoutError
+from langchain_core.messages import AIMessage
 from langchain_google_genai.chat_models import _handle_client_error, _handle_server_error
 from pydantic import BaseModel
 
@@ -26,6 +27,7 @@ from graph.llm import (
     daily_quota_used_up,
     http_status_of,
     is_transient_error,
+    repair_instruction,
     retry_after_seconds,
 )
 from tests.conftest import ScriptedModel, http_error
@@ -266,3 +268,16 @@ async def test_mistrals_402_still_fails_at_once(recorded_waits):
 
     assert len(decision_model.received_conversations) == 1
     assert recorded_waits == []
+
+
+def test_a_repair_quotes_geminis_answer_as_text_without_its_signature():
+    # Gemini 3 answers in content blocks with a thought signature (seen in the
+    # first real check); the schema repair quotes only what the model said.
+    gemini_answer = AIMessage(
+        content=[{"type": "text", "text": "Pakistan, in Asia", "extras": {"signature": "Ep" * 40}}]
+    )
+
+    repair = repair_instruction(CapitalAnswer, {"raw": gemini_answer, "parsing_error": None})
+
+    assert "Previous answer: Pakistan, in Asia" in repair
+    assert "signature" not in repair
