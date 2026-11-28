@@ -33,6 +33,7 @@ from graph.self_rag.graph import build_self_rag_graph
 from graph.self_rag.nodes import without_quote_marks
 from graph.self_rag.state import SelfRagResult
 from graph.state import SubQuestion
+from settings import settings
 from tests.conftest import ScriptedEmbeddings, ScriptedModel
 
 SUB_QUESTION = SubQuestion(
@@ -205,7 +206,7 @@ def save_document(store: DocumentStore, document_id: str, texts_and_vectors) -> 
             fingerprint=f"fingerprint-{document_id}",
             page_count=len(chunks),
             chunk_count=len(chunks),
-            embedding_model="mistral-embed",
+            embedding_model=settings.vre_embed_model,
         ),
         chunks,
         [vector for _, vector in texts_and_vectors],
