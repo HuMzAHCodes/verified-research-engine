@@ -10,6 +10,8 @@ most 32 of them. TC-DOC-06: an embedding that fails after its retries stores
 nothing, and the error names the document.
 """
 
+import json
+
 import pytest
 
 import graph.document_store
@@ -26,6 +28,7 @@ from graph.document_store import DocumentStore
 from mcp_servers.pdf_parser_mcp.page_store import DocumentPageStore
 from mcp_servers.pdf_parser_mcp.reading import PdfReadError
 from mcp_servers.pdf_parser_mcp.server import create_server
+from settings import settings
 from tests.conftest import ScriptedEmbeddings, http_error, scripted_vector
 
 # About six chunks a page: long enough to cross chunk boundaries.
@@ -119,6 +122,33 @@ async def test_the_same_file_is_never_embedded_twice(make_service, uploads_folde
     assert second_result.already_stored is True
     assert second_result.document == first_result.document
     assert len(embedding_model.received_batches) == requests_after_first
+
+
+async def test_a_file_embedded_with_an_older_model_is_embedded_again(
+    make_service, store, uploads_folder, pages_by_path
+):
+    # CONCEPT: local-embeddings, decision 5 (D-69). The annual report was stored
+    # with mistral-embed; with the local model, its old vectors are useless.
+    pdf_path = write_upload(uploads_folder, "report.pdf", b"%PDF- report bytes")
+    pages_by_path[str(pdf_path)] = REPORT_PAGES
+    embedding_model = ScriptedEmbeddings()
+    ingestion_service = make_service(embedding_model)
+    old_result = await ingestion_service.ingest(pdf_path)
+    old_document_file = store.document_dir(old_result.document.document_id) / "document.json"
+    old_document = json.loads(old_document_file.read_text(encoding="utf-8"))
+    old_document["embedding_model"] = "mistral-embed"
+    old_document_file.write_text(json.dumps(old_document), encoding="utf-8")
+    requests_before = len(embedding_model.received_batches)
+
+    new_result = await ingestion_service.ingest(pdf_path)
+
+    # Embedded again, with the current model, as a document of its own.
+    assert new_result.already_stored is False
+    assert new_result.document.embedding_model == settings.vre_embed_model
+    assert new_result.document.document_id != old_result.document.document_id
+    assert len(embedding_model.received_batches) > requests_before
+    # The old folder stays, as a record, but is never matched again.
+    assert store.find_by_fingerprint(file_fingerprint(pdf_path)) == new_result.document
 
 
 async def test_tc_doc_06_an_embedding_failure_stores_nothing_and_names_the_document(
