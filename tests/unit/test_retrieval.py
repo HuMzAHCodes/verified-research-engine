@@ -12,6 +12,7 @@ import pytest
 
 from graph.document_store import DocumentStore, StoredChunk, StoredDocument, chunk_id_for
 from graph.retrieval import HybridRetriever, keyword_tokens, reciprocal_rank_fusion
+from settings import settings
 from tests.conftest import ScriptedEmbeddings
 
 # Directions in a small space: a query along EAST is closest to EAST chunks.
@@ -41,7 +42,7 @@ def save_document(
         fingerprint=f"fingerprint-{document_id}",
         page_count=len(chunks),
         chunk_count=len(chunks),
-        embedding_model="mistral-embed",
+        embedding_model=settings.vre_embed_model,
     )
     store.save(document, chunks, [vector for _, vector in texts_and_vectors])
 
