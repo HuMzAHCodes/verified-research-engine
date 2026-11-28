@@ -4,7 +4,9 @@ CONCEPT: claim-verification, decision 7 (D-76). Runs only on request
 (`uv run pytest -m live`), never in CI. Needs citation-checker-mcp running
 (scripts/start_mcp_servers.ps1); skipped, with the start command, if it is
 not. One check per case of evals/checker_set.jsonl: about 26 requests to
-gemini-3.1-flash-lite, at 0.2 a second, so about two and a half minutes.
+gemini-3.1-flash-lite. The limiter allows one every 5 s, but each check took
+about 15 s in the first run (388 s for 26), so the model's reply time sets
+the pace: about six and a half minutes.
 
 It prints what "What we measured" needs: agreement on the exact verdict and
 on pass or fail (only "supported" passes), per expected verdict; the cases
