@@ -2,7 +2,7 @@
 
 Verified Research Engine (VRE) writes sourced research briefs. You give it a topic, and optionally your own PDF documents; it splits the topic into questions, answers each one from public web pages, your documents, or both, and writes a brief in which every factual sentence cites a passage copied word for word from the page it came from.
 
-> **Status: in development. Phase 4 of 12 is complete; Phase 5 has started.** At the Phase 5 opening the model vendor, Mistral, stopped offering API access on its free plan. The chat models moved to the Gemini API's free tier and the embeddings to the machine that runs the project, with one layer of code changed; every Phase 2 to 4 check passed again on the new models.
+> **Status: in development. Phase 4 of 12 is complete; Phase 5 has started.** At the Phase 5 opening the model vendor, Mistral, stopped offering API access on its free plan. The chat models moved to the Gemini API's free tier and the embeddings to the machine that runs the project, with one layer of code changed; every Phase 2 to 4 check passed again on the new models. The first Phase 5 piece is built: a third MCP server that judges whether a cited passage supports a claim.
 > Today a topic and your PDFs go in and a cited brief comes out. Web pages are read through the project's own MCP server; documents are read by a second MCP server, stored, and searched by a Self-RAG subgraph that checks its own answers; document sources are cited by page. Every cited passage is checked in code to occur on its page; whether each sentence is supported by its passage is checked from Phase 5. Human approval and the API arrive in later phases (see [Roadmap](#roadmap)).
 
 When finished, VRE will differ from a general AI report writer in three ways:
@@ -69,8 +69,9 @@ brief                Markdown; web sources cited by address, document sources by
 ```
 
 ```text
-graph (researchers) --MCP over HTTP--> search-mcp      --> Tavily (search), the page itself
-ingestion           --MCP over HTTP--> pdf-parser-mcp  --> pypdf, inside data/uploads/ only
+graph (researchers) --MCP over HTTP--> search-mcp            --> Tavily (search), the page itself
+ingestion           --MCP over HTTP--> pdf-parser-mcp        --> pypdf, inside data/uploads/ only
+graph (claim checks)--MCP over HTTP--> citation-checker-mcp  --> its own Gemini model; the quote checked in code
 ```
 
 The graph never imports a search, page-reading, or PDF library: it reaches tools only through MCP, and a test fails if any file in `graph/` imports one. Document text never reaches a web search: the document branch has no search tool, and a test plants a marker in a document and checks every outgoing search and web prompt. One run is one trace in LangSmith.
@@ -87,7 +88,9 @@ The graph never imports a search, page-reading, or PDF library: it reaches tools
 | Embeddings run on the machine that runs the project, so stored documents never depend on a vendor's free tier | `graph/local_embeddings.py` |
 | Sub-questions are researched in parallel branches; results are kept in the planner's order, whatever order the branches finish in | `graph/supervisor.py`, `graph/state.py` |
 | Ids (`Q2`, `Q2-F1`) are assigned by code, never by the model | `graph/nodes/planner.py`, `graph/extraction.py` |
-| The model proposes; code verifies: a passage is kept only if it is on its page word for word, starting and ending on whole words and whole figures, so a cut-off "$1.2" never stands in for "$1.25 billion" | `graph/extraction.py` |
+| The model proposes; code verifies: a passage is kept only if it is on its page word for word, starting and ending on whole words and whole figures, so a cut-off "$1.2" never stands in for "$1.25 billion" | `shared/text_matching.py`, `graph/extraction.py` |
+| A claim is judged only against the passage it cites, by a separate MCP server with its own model; a "supported" verdict whose quote is not in the passage is overturned in code. On 26 hand-labelled cases from an annual report: 25 verdicts exact, all 26 right on pass or fail, nothing that should fail approved | `mcp_servers/citation_checker_mcp/`, `evals/checker_set.jsonl` |
+| Rules the graph and a server both need (the copy check, reading vendor errors) exist once, in a package that imports neither, so a server still runs on its own | `shared/`, `tests/unit/test_shared.py` |
 | A document answer is checked for support and usefulness before it is used, and cites only the chunks that hold its supporting quotes, each an exact slice of its page | `graph/self_rag/`, `graph/nodes/document_researcher.py` |
 | A document search sees only the run's own documents | `graph/retrieval.py` |
 | Tools are reached only through MCP; the graph imports no tool library | `graph/mcp_client.py`, `tests/unit/test_graph_imports.py` |
@@ -102,12 +105,12 @@ The graph never imports a search, page-reading, or PDF library: it reaches tools
 | --- | --- |
 | Models | The Gemini API's free tier, chosen by a setting (`VRE_CHAT_PROVIDER`, built with LangChain's `init_chat_model`): `gemini-3.5-flash-lite` for decisions, `gemini-3.1-flash-lite` for writing, each with its own daily quota; Groq supported as the backup. Embeddings on this machine: `BAAI/bge-small-en-v1.5` through fastembed. Until Phase 5: Mistral |
 | Orchestration | LangGraph, with the Self-RAG subgraph inside the research step |
-| Tools | `search-mcp` and `pdf-parser-mcp`, FastMCP servers (MCP over HTTP), reached through FastMCP's client |
+| Tools | `search-mcp`, `pdf-parser-mcp`, and `citation-checker-mcp`, FastMCP servers (MCP over HTTP), reached through FastMCP's client |
 | Web search, page text | Tavily, inside `search-mcp`; pages read and cleaned with `trafilatura` |
 | Documents | `pypdf` inside `pdf-parser-mcp`; FAISS (one exact index per document); `rank-bm25` (BM25Plus) for keyword search |
 | Tracing | LangSmith |
 | Environment | Python 3.12, `uv`, `ruff`, `pytest` |
-| Coming | FastAPI with server-sent events, one more MCP server, SQLite checkpoints, Docker |
+| Coming | FastAPI with server-sent events, SQLite checkpoints, Docker |
 
 Everything runs on free tiers, and every account has a spending cap: no payment card on any model or tracing account, and pay as you go switched off for search, so a free tier stops at its limit instead of charging.
 
@@ -132,13 +135,13 @@ Fill in `GOOGLE_API_KEY`, `TAVILY_API_KEY`, and `LANGSMITH_API_KEY` in `.env`; t
 uv run pytest -m "not live"
 ```
 
-**Start both MCP servers**, each in its own window; the script returns once both are listening:
+**Start the three MCP servers**, each in its own window; the script returns once all three are listening:
 
 ```powershell
 .\scripts\start_mcp_servers.ps1
 ```
 
-`search-mcp` listens on `http://127.0.0.1:8765/mcp` and `pdf-parser-mcp` on `http://127.0.0.1:8766/mcp`, on this machine only. Close a window, or press `Ctrl+C` in it, to stop a server.
+`search-mcp` listens on `http://127.0.0.1:8765/mcp`, `pdf-parser-mcp` on `http://127.0.0.1:8766/mcp`, and `citation-checker-mcp` on `http://127.0.0.1:8767/mcp`, on this machine only. Close a window, or press `Ctrl+C` in it, to stop a server.
 
 **Add a document:** put a PDF with a text layer (not a scan) in `data/uploads/`, which git ignores, and ingest it once, with the servers running:
 
@@ -152,7 +155,9 @@ It prints the document's id. The notebook uses Symbotic's annual report (Form 10
 
 `notebooks/phase_04.ipynb` is the record of the Phase 4 run on Mistral. Its first cells time ingestion through Mistral's embeddings client, which left the code at the Phase 5 set-up, so it runs as written only at the tag `phase-04`. The Phase 5 notebook arrives at the Phase 5 close.
 
-**Live checks** against the real APIs and the running server (they spend free-tier quota):
+**The claim checker on its labelled cases:** with the servers running, `uv run pytest tests/live/test_citation_checker_live.py -m live -s` checks the 26 cases in `evals/checker_set.jsonl` and prints the agreement per verdict and every miss (26 requests, about six and a half minutes).
+
+**Live checks** against the real APIs and the running servers (they spend free-tier quota):
 
 ```powershell
 uv run pytest -m live -s
@@ -160,7 +165,7 @@ uv run pytest -m live -s
 
 ## Keeping secrets out of this repository
 
-- API keys are read only from `.env`, and are never printed. The graph reads its settings in one place (`settings.py`); `search-mcp` reads only the search key, in its own `config.py`; `pdf-parser-mcp` needs no key.
+- API keys are read only from `.env`, and are never printed. The graph reads its settings in one place (`settings.py`); `search-mcp` reads only the search key, in its own `config.py`; `citation-checker-mcp` reads only its model's key, in its own `config.py`; `pdf-parser-mcp` needs no key.
 - Your documents stay on your machine: `data/` (uploads and the vector store) is ignored by git, and document text is never sent to a web search.
 - `nbstripout` removes notebook outputs at commit time, so nothing a cell printed is committed.
 - A test (`tests/unit/test_no_secrets.py`) runs in CI and fails if any tracked file contains a key-shaped string, an actual key value, a tracked `.env`, or a notebook with outputs.
@@ -176,6 +181,7 @@ graph/
   llm.py                 model gateway: the chat vendor, retries, limits, the run budget, embeddings
   local_embeddings.py    the embedding model that runs on this machine
   mcp_client.py          McpToolbox: the graph's only way to reach web tools
+  citation_checker_client.py  the client for citation-checker-mcp
   extraction.py          P-02 and the word-for-word checks
   document_store.py      FAISS indexes and chunks, one folder per document
   retrieval.py           keyword and meaning search, merged by rank
@@ -187,11 +193,15 @@ graph/
   self_rag/              the Self-RAG subgraph: its state, nodes, and wiring
   prompts/               prompt text, one module per prompt group, each with a version
   nodes/                 planner, web researcher, document researcher, writer
+shared/                  rules the graph and the servers both use: the copy check, vendor errors, ClaimCheck
 mcp_servers/
   search_mcp/            web_search and fetch_page; its own settings; the address check
   pdf_parser_mcp/        reads PDF pages, only inside data/uploads/
+  citation_checker_mcp/  check_claim: its own model judges a claim against one passage; the quote check
+evals/
+  checker_set.jsonl      26 hand-labelled claims and passages that measure the claim checker
 scripts/
-  start_mcp_servers.ps1  starts both servers and waits until they listen
+  start_mcp_servers.ps1  starts the three servers and waits until they listen
   check_rate_limits.py   one tiny request to each chat model, and one local embedding, at every phase start
   make_review_pack.py    builds the pack for the outside test review at each phase close
   make_test_inventory.py lists the tests each phase added, from the tests and git history
@@ -218,7 +228,7 @@ data/                    your uploads and the vector store; ignored by git
 | 2 | Web research through a custom MCP server; only passages copied word for word are kept | Done |
 | 3 | One researcher per sub-question, in parallel, with a rate limit per model and a request budget per run | Done |
 | 4 | Your own PDFs as a second source, through a Self-RAG subgraph | Done |
-| 5 | Every claim checked against its cited passage; failed claims revised | Next |
+| 5 | Every claim checked against its cited passage; failed claims revised | In progress: the claim checker is built |
 | 6 | Human approval before release; runs survive a restart | Planned |
 | 7 | Preferences that carry over between runs | Planned |
 | 8 | REST API (FastAPI) | Planned |
