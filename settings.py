@@ -93,7 +93,12 @@ class Settings(BaseSettings):
     vre_chat_provider: ChatProvider = "google_genai"
     vre_chat_model: str = "gemini-3.5-flash-lite"
     vre_writer_model: str = "gemini-3.1-flash-lite"
-    vre_embed_model: str = "mistral-embed"
+    # CONCEPT: local-embeddings, decision 1 (D-69). The embedding model runs on
+    # this machine with fastembed: 384 numbers a vector, English, up to 512
+    # tokens a text (a chunk is at most 600 characters, about 150 tokens).
+    # Pinned by name: stored vectors are comparable only with vectors from the
+    # same model, so changing it means ingesting every document again.
+    vre_embed_model: str = "BAAI/bge-small-en-v1.5"
 
     # Caps and limits. Field(ge=..., le=...) rejects out-of-range values at
     # start-up: VRE_MAX_SUB_QUESTIONS=50 fails here, not as a huge bill later.
@@ -115,17 +120,14 @@ class Settings(BaseSettings):
     # retry; going over stops the run instead of letting a loop keep spending.
     # D-58: each run's budget is sized to its plan after the planner
     # (graph/run_budget.py); this is the ceiling above it, 200 because the
-    # largest plan (six sub-questions, all `both`) can need 172.
+    # largest plan (six sub-questions, all `both`) can need 160 (172 while
+    # embeddings were Mistral's requests, before D-69).
     vre_max_model_calls_per_run: int = Field(default=200, ge=1, le=200)
 
-    # CONCEPT: document-ingestion, decision 3 (D-48). The embedding model gets
-    # its own limiter, at 80% of its measured limit of 1 request a second, for
-    # the same reasons as the chat tiers above. Ingestion and a run's question
-    # embeddings share it, so together they stay under the account's limit.
-    vre_embed_rps: float = Field(default=0.8, gt=0)
-    # Chunks sent in one embedding request (document-ingestion, choice B).
-    # 32 is about 34 requests for the annual report; the upper bound keeps one
-    # request well below any per-request size limit that has not been checked.
+    # Texts embedded in one batch (document-ingestion, choice B): about 34
+    # batches for the annual report, each its own trace run. The local model
+    # has no limiter (local-embeddings, decision 3; D-48's VRE_EMBED_RPS went
+    # with Mistral's embeddings). The upper bound keeps a batch's memory small.
     vre_embed_batch_size: int = Field(default=32, ge=1, le=128)
 
     # Storage and services
@@ -215,6 +217,15 @@ class Settings(BaseSettings):
     def checkpoint_db_path(self) -> Path:
         """SQLite file for LangGraph checkpoints (phase 6)."""
         return self.vre_data_dir / "checkpoints.db"
+
+    @property
+    def embed_cache_dir(self) -> Path:
+        """Folder for the local embedding model's files (local-embeddings, decision 2).
+
+        Inside data/, which git ignores, rather than fastembed's default folder
+        in the system's temporary directory, which the system may clear.
+        """
+        return self.vre_data_dir / "models"
 
 
 # One shared instance, created at import time. Importing this module is what
