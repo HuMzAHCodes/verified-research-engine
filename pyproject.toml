@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "faiss-cpu>=1.15.1",
+    "fastembed>=0.9.0",
     "fastmcp>=4.1.1",
     "langchain>=1.5.2",
     "langchain-core>=1.6.10",
@@ -18,7 +19,6 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "rank-bm25>=0.2.2",
     "tavily-python>=0.8.5",
-    "tokenizers>=0.23.3",
     "trafilatura>=2.3.1",
 ]
 
