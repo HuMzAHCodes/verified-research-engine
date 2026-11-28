@@ -30,6 +30,7 @@ from graph.mcp_client import ToolCallError
 from graph.nodes.researcher import WebResearchFailed
 from graph.state import SubQuestion
 from graph.supervisor import build_graph, research_run_config, route_to_researchers
+from settings import settings
 from tests.conftest import FakeToolbox, ScriptedEmbeddings, ScriptedModel, search_hit, web_page
 
 TOPIC = "Due diligence on Contoso"
@@ -80,7 +81,7 @@ def save_document(store: DocumentStore) -> None:
             fingerprint="fingerprint-contoso",
             page_count=3,
             chunk_count=3,
-            embedding_model="mistral-embed",
+            embedding_model=settings.vre_embed_model,
         ),
         chunks,
         [vector for _, vector in texts_and_vectors],
