@@ -27,7 +27,6 @@ from pydantic import BaseModel, Field
 
 import graph.llm
 from graph.llm import (
-    MAX_RETRY_WAIT_SECONDS,
     MODEL_CALL_BUDGET_KEY,
     RATE_LIMIT_WAIT_SECONDS,
     ModelCallBudget,
@@ -36,9 +35,12 @@ from graph.llm import (
     ModelGateway,
     current_call_budget,
     rate_limit_report,
-    retry_after_seconds,
 )
 from settings import settings
+from shared.vendor_errors import (
+    MAX_RETRY_WAIT_SECONDS,
+    retry_after_seconds,
+)
 from tests.conftest import ScriptedModel, http_error, rate_limit_error
 
 

@@ -21,13 +21,15 @@ from pydantic import BaseModel
 
 import graph.llm
 from graph.llm import (
-    MAX_RETRY_WAIT_SECONDS,
     ModelCallError,
     ModelGateway,
     daily_quota_used_up,
-    http_status_of,
     is_transient_error,
     repair_instruction,
+)
+from shared.vendor_errors import (
+    MAX_RETRY_WAIT_SECONDS,
+    http_status_of,
     retry_after_seconds,
 )
 from tests.conftest import ScriptedModel, http_error
