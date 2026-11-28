@@ -276,5 +276,5 @@ async def test_the_subgraphs_requests_count_against_the_runs_budget(node_parts):
         None, config={"configurable": {MODEL_CALL_BUDGET_KEY: budget}}
     )
 
-    # Five chat calls and one embedding request.
-    assert budget.requests_sent == 6
+    # Five chat calls; the one embedding batch runs locally and spends nothing (D-69).
+    assert budget.requests_sent == 5
