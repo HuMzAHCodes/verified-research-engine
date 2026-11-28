@@ -773,7 +773,9 @@ def repair_instruction(schema: type[BaseModel], reply: dict[str, Any]) -> str:
     previous_answer = ""
     if raw_message is not None:
         tool_calls = getattr(raw_message, "tool_calls", None) or []
-        previous_answer = str(tool_calls[0]["args"]) if tool_calls else str(raw_message.content)
+        # .text, not .content: Gemini 3 answers in content blocks, each with
+        # a "thought signature" that means nothing to the model reading it.
+        previous_answer = str(tool_calls[0]["args"]) if tool_calls else raw_message.text
     return (
         f"Your previous answer did not fit the required {schema.__name__} format.\n"
         f"Problem: {describe_schema_failure(reply)}\n"
