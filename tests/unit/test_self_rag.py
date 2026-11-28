@@ -20,9 +20,10 @@ from langchain_core.runnables import RunnableLambda
 from graph.document_store import DocumentStore, StoredChunk, StoredDocument, chunk_id_for
 from graph.llm import MODEL_CALL_BUDGET_KEY, ModelCallBudget
 from graph.retrieval import HybridRetriever
-from graph.run_budget import SELF_RAG_WORST_CHAT_CALLS, SELF_RAG_WORST_EMBEDDINGS
+from graph.run_budget import SELF_RAG_WORST_CHAT_CALLS
 from graph.self_rag.graph import build_self_rag_graph, run_self_rag
 from graph.self_rag.nodes import checked_quotes
+from graph.self_rag.state import MAX_SEARCH_PASSES
 from tests.conftest import ScriptedEmbeddings, ScriptedModel
 
 QUESTION = "How much of Contoso's revenue comes from Northwind?"
@@ -376,8 +377,9 @@ async def test_every_request_counts_against_the_runs_budget(make_gateway, store)
         None, config={"configurable": {MODEL_CALL_BUDGET_KEY: budget}}
     )
 
-    # Five chat calls and one embedding request (question and passage together).
-    assert budget.requests_sent == 6
+    # Five chat calls; the one embedding batch (question and passage together)
+    # runs locally and spends nothing (D-69).
+    assert budget.requests_sent == 5
 
 
 async def test_the_made_up_passage_is_only_searched_with_never_answered_from(run_subgraph):
@@ -519,4 +521,5 @@ async def test_the_longest_path_runs_and_costs_what_the_budget_assumes(run_subgr
     assert [chunk.text for chunk in result.evidence] == [ANSWER_TEXT]
     assert result.search_passages == [FIRST_PASSAGE, SECOND_PASSAGE]
     assert len(chat_model.received_conversations) == SELF_RAG_WORST_CHAT_CALLS
-    assert len(embedding_model.received_batches) == SELF_RAG_WORST_EMBEDDINGS
+    # One embedding batch per search pass.
+    assert len(embedding_model.received_batches) == MAX_SEARCH_PASSES
