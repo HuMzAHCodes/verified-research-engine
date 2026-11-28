@@ -12,11 +12,15 @@ set to what its plan can cost at worst:
                + SELF_RAG_WORST_CHAT_CALLS per document branch
                + writer 1 (outline) + 1 per sub-question (sections)
     budget     = chat calls x 2 (one schema retry each, rule G-8)
-               + SELF_RAG_WORST_EMBEDDINGS per document branch
 
 never above the budget the run started with, which is VRE_MAX_MODEL_CALLS_PER_RUN
 (the ceiling). A Phase 3 plan of six web sub-questions gives 28, close to
-D-43's 30; the largest plan (six sub-questions, all `both`) gives 172.
+D-43's 30; the largest plan (six sub-questions, all `both`) gives 160.
+
+CONCEPT: local-embeddings, decision 3 (D-69). Embeddings no longer count: the
+model runs on this machine, costs nothing, and spends no vendor's quota, so
+the budget, which caps what a run can spend, has nothing to cap there. Until
+then each document branch added its Self-RAG embeddings (2).
 
 Transport retries also spend the budget (D-43) and have no reserve beyond
 the doubling; the live run measures how close a real run comes.
@@ -33,10 +37,10 @@ from graph.state import SubQuestion
 logger = logging.getLogger(__name__)
 
 # Self-RAG's worst path, from its own caps: every pass makes P-15, P-10, P-11,
-# P-12, and P-14, and the one revision adds P-13; each pass embeds once.
+# P-12, and P-14, and the one revision adds P-13. Each pass also embeds once,
+# locally, which the budget does not count (D-69).
 CHAT_CALLS_PER_SELF_RAG_PASS = 5
 SELF_RAG_WORST_CHAT_CALLS = MAX_SEARCH_PASSES * CHAT_CALLS_PER_SELF_RAG_PASS + MAX_REVISIONS
-SELF_RAG_WORST_EMBEDDINGS = MAX_SEARCH_PASSES
 # Each chat call may need its one schema retry (G-8).
 REQUESTS_PER_CHAT_CALL = 2
 
@@ -52,7 +56,7 @@ def planned_request_budget(sub_questions: list[SubQuestion]) -> int:
         + 1  # the writer's outline
         + len(sub_questions)  # at most one section per sub-question
     )
-    return chat_calls * REQUESTS_PER_CHAT_CALL + document_branches * SELF_RAG_WORST_EMBEDDINGS
+    return chat_calls * REQUESTS_PER_CHAT_CALL
 
 
 def fit_budget_to_plan(sub_questions: list[SubQuestion]) -> int | None:
