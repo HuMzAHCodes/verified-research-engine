@@ -240,11 +240,12 @@ async def test_the_planner_sees_file_names_and_sizes_the_budget_to_the_plan(docu
     assert f"Uploaded files: {FILE_NAME}" in planner_prompt
     assert DOCUMENT_ID not in planner_prompt
     # D-58: one web branch, two document branches, two sections:
-    # (1 + 1 + 2 x 11 + 1 + 2) x 2 + 2 x 2 = 58, below the ceiling of 200.
-    assert budget.limit == 58
-    # Sent: planner 1, P-02 1, two Self-RAG best paths of 5 calls and 1
-    # embedding each, outline 1, sections 2.
-    assert budget.requests_sent == 1 + 1 + 2 * 6 + 1 + 2
+    # (1 + 1 + 2 x 11 + 1 + 2) x 2 = 54, below the ceiling of 200. Local
+    # embeddings are not counted (D-69); Mistral's added 2 x 2.
+    assert budget.limit == 54
+    # Sent: planner 1, P-02 1, two Self-RAG best paths of 5 calls each (their
+    # embeddings run locally and spend nothing), outline 1, sections 2.
+    assert budget.requests_sent == 1 + 1 + 2 * 5 + 1 + 2
 
 
 async def test_d_40_still_stops_the_run_when_every_web_search_fails(documents_graph):
