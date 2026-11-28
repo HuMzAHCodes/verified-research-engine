@@ -24,6 +24,7 @@ from graph.run_budget import SELF_RAG_WORST_CHAT_CALLS
 from graph.self_rag.graph import build_self_rag_graph, run_self_rag
 from graph.self_rag.nodes import checked_quotes
 from graph.self_rag.state import MAX_SEARCH_PASSES
+from settings import settings
 from tests.conftest import ScriptedEmbeddings, ScriptedModel
 
 QUESTION = "How much of Contoso's revenue comes from Northwind?"
@@ -59,7 +60,7 @@ def save_document(store: DocumentStore, document_id: str, texts_and_vectors) -> 
             fingerprint=f"fingerprint-{document_id}",
             page_count=len(chunks),
             chunk_count=len(chunks),
-            embedding_model="mistral-embed",
+            embedding_model=settings.vre_embed_model,
         ),
         chunks,
         [vector for _, vector in texts_and_vectors],
