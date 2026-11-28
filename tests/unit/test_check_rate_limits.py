@@ -18,6 +18,7 @@ from scripts.check_rate_limits import (
     chat_models_to_check,
     check_chat_model,
     check_configured_vendor,
+    check_local_embeddings,
     checks_to_run,
     describe_refusal,
     describe_reply,
@@ -26,7 +27,7 @@ from scripts.check_rate_limits import (
     throttle_setting,
 )
 from settings import settings
-from tests.conftest import ScriptedModel
+from tests.conftest import SCRIPTED_VECTOR_DIMENSIONS, ScriptedEmbeddings, ScriptedModel
 from tests.unit.test_vendor_errors import (
     PER_DAY_QUOTA,
     gemini_per_day,
@@ -99,24 +100,19 @@ def test_a_refused_reply_shows_the_providers_message():
 
 
 def test_a_chat_model_both_tiers_share_is_asked_once():
-    checks = checks_to_run("voxtral-small-2507", "voxtral-small-2507", "mistral-embed")
+    checks = checks_to_run("voxtral-small-2507", "voxtral-small-2507")
 
     assert [(label, path) for label, path, _ in checks] == [
         ("chat, decision tier and writer tier", "/chat/completions"),
-        ("embeddings", "/embeddings"),
     ]
     assert checks[0][2]["model"] == "voxtral-small-2507"
-    assert checks[1][2] == {"model": "mistral-embed", "input": ["OK"]}
 
 
 def test_two_chat_models_are_each_asked():
-    checks = checks_to_run("model-a", "model-b", "mistral-embed")
+    checks = checks_to_run("model-a", "model-b")
 
-    assert [label for label, _, _ in checks] == [
-        "chat, decision tier",
-        "chat, writer tier",
-        "embeddings",
-    ]
+    # No embeddings check over HTTP: they run on this machine (D-69).
+    assert [label for label, _, _ in checks] == ["chat, decision tier", "chat, writer tier"]
 
 
 def test_every_check_is_sent_with_the_key_and_the_key_is_never_printed():
@@ -131,12 +127,9 @@ def test_every_check_is_sent_with_the_key_and_the_key_is_never_printed():
     with httpx.Client(
         base_url="https://api.mistral.ai/v1", transport=httpx.MockTransport(answer)
     ) as client:
-        lines = run_checks(client, fake_key, checks_to_run("m", "m", "mistral-embed"))
+        lines = run_checks(client, fake_key, checks_to_run("m", "m"))
 
-    assert [request.url.path for request in sent_requests] == [
-        "/v1/chat/completions",
-        "/v1/embeddings",
-    ]
+    assert [request.url.path for request in sent_requests] == ["/v1/chat/completions"]
     assert all(
         request.headers["authorization"] == f"Bearer {fake_key}" for request in sent_requests
     )
@@ -204,15 +197,13 @@ def test_the_configured_vendors_models_are_checked_through_the_gateways_builder(
     monkeypatch.setattr(settings, "vre_chat_provider", "google_genai")
     monkeypatch.setattr(settings, "vre_chat_model", "gemini-3.5-flash-lite")
     monkeypatch.setattr(settings, "vre_writer_model", "gemini-3.1-flash-lite")
-    # No Mistral key: the embedding check, still Mistral's, is skipped and sends nothing.
-    monkeypatch.setattr(settings, "mistral_api_key", None)
 
     lines = check_configured_vendor()
 
     assert built_models == ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]
     assert lines[0] == "chat vendor: google_genai"
-    assert any("aistudio.google.com" in line for line in lines)
-    assert lines[-1] == f"embeddings ({settings.vre_embed_model}): skipped, no MISTRAL_API_KEY"
+    assert lines[-1].startswith("Gemini sends no limit headers")
+    assert "aistudio.google.com" in lines[-1]
 
 
 class BlockAnsweringModel:
@@ -230,3 +221,26 @@ def test_an_answer_in_content_blocks_is_shown_as_its_text():
 
     assert lines[0].startswith("chat, decision tier (gemini-3.5-flash-lite): answered 'OK' in ")
     assert "signature" not in lines[0]
+
+
+async def test_the_local_embedding_model_reports_its_vector_length(make_gateway):
+    lines = await check_local_embeddings(make_gateway())
+
+    assert len(lines) == 1
+    expected_start = (
+        f"embeddings ({settings.vre_embed_model}, local): "
+        f"{SCRIPTED_VECTOR_DIMENSIONS} numbers a vector"
+    )
+    assert lines[0].startswith(expected_start)
+    assert "no limits" in lines[0]
+
+
+async def test_a_local_embedding_failure_is_reported_not_raised(make_gateway):
+    broken_gateway = make_gateway(
+        embedding_model=ScriptedEmbeddings(scripted_failures=[RuntimeError("model file missing")])
+    )
+
+    lines = await check_local_embeddings(broken_gateway)
+
+    assert lines[0] == f"embeddings ({settings.vre_embed_model}, local): failed"
+    assert "model file missing" in lines[1]
