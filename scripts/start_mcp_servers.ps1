@@ -1,8 +1,9 @@
 # Starts the project's local MCP servers, each in its own PowerShell window,
 # and returns only when they are ready to answer.
 #
-# CONCEPT: pdf-parser-mcp, open choice B (D-46). Both servers use HTTP on this
-# machine and are started by hand; this script makes that one step. A server
+# CONCEPT: pdf-parser-mcp, open choice B (D-46); claim-verification (D-71).
+# All three servers use HTTP on this machine and are started by hand; this
+# script makes that one step. A server
 # whose port is already in use is reported and left alone, so running the
 # script twice does not start a second copy. Close a server's window, or press
 # Ctrl+C in it, to stop it.
@@ -21,7 +22,8 @@ $readyTimeoutSeconds = 60
 
 $mcpServers = @(
     @{ Name = "search-mcp"; Module = "mcp_servers.search_mcp.server"; Port = 8765 },
-    @{ Name = "pdf-parser-mcp"; Module = "mcp_servers.pdf_parser_mcp.server"; Port = 8766 }
+    @{ Name = "pdf-parser-mcp"; Module = "mcp_servers.pdf_parser_mcp.server"; Port = 8766 },
+    @{ Name = "citation-checker-mcp"; Module = "mcp_servers.citation_checker_mcp.server"; Port = 8767 }
 )
 
 function Test-PortListening([int]$port) {
@@ -34,7 +36,7 @@ foreach ($mcpServer in $mcpServers) {
         Write-Host "$($mcpServer.Name) is already running on port $($mcpServer.Port)"
         continue
     }
-    # The window's title names the server, so the two windows are easy to tell apart.
+    # The window's title names the server, so the windows are easy to tell apart.
     $serverCommand = "`$host.UI.RawUI.WindowTitle = '$($mcpServer.Name)'; " +
         "Set-Location '$projectRoot'; uv run python -m $($mcpServer.Module)"
     Start-Process powershell -ArgumentList "-NoExit", "-Command", $serverCommand
