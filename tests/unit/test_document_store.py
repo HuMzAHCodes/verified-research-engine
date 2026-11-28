@@ -25,6 +25,7 @@ from graph.document_store import (
     StoredDocument,
     chunk_id_for,
 )
+from settings import settings
 
 # Three directions in a small space, so the closest chunk is obvious.
 EAST = [1.0, 0.0, 0.0]
@@ -52,7 +53,7 @@ def make_document(
         fingerprint=fingerprint,
         page_count=len(chunk_texts),
         chunk_count=len(chunk_texts),
-        embedding_model="mistral-embed",
+        embedding_model=settings.vre_embed_model,
     )
     return document, chunks
 
@@ -282,3 +283,40 @@ def test_a_foreign_chunk_a_page_past_the_end_or_ragged_vectors_are_refused(
         store.save(document, chunks, vectors)
 
     assert not store.vectors_dir.exists() or list(store.vectors_dir.iterdir()) == []
+
+
+# --- local-embeddings, decision 5 (D-69): vectors tied to their model ---------
+
+
+def test_a_fingerprint_matches_only_a_document_from_the_current_model(store):
+    document, chunks = make_document("old-report", ["Revenue grew."])
+    old_document = document.model_copy(update={"embedding_model": "mistral-embed"})
+    store.save(old_document, chunks, [EAST])
+
+    # The same file, embedded with an older model, is not a match: ingesting
+    # it again embeds it with the current model instead of returning it stale.
+    assert store.find_by_fingerprint("fingerprint-1") is None
+    # A store embedding with that older model would still find it.
+    older_store = DocumentStore(store.vectors_dir, embedding_model="mistral-embed")
+    assert older_store.find_by_fingerprint("fingerprint-1") == old_document
+
+
+def test_a_document_from_another_model_is_refused_with_both_models_named(store):
+    document, chunks = make_document("old-report", ["Revenue grew."])
+    store.save(document.model_copy(update={"embedding_model": "mistral-embed"}), chunks, [EAST])
+
+    # Same vector length on purpose: the length check alone would let this through.
+    with pytest.raises(DocumentStoreError) as raised:
+        store.search(["old-report"], EAST, k=1)
+
+    message = str(raised.value)
+    assert "was embedded with mistral-embed" in message
+    assert f"questions are embedded with {settings.vre_embed_model}" in message
+    assert "ingest the file again" in message
+    # The keyword side of hybrid search reads the same document: refused too.
+    with pytest.raises(DocumentStoreError, match="was embedded with mistral-embed"):
+        store.chunks("old-report")
+
+
+def test_the_store_embeds_with_the_configured_model_by_default(tmp_path):
+    assert DocumentStore(tmp_path / "vectors").embedding_model == settings.vre_embed_model
