@@ -1,4 +1,4 @@
-"""P-03 and P-04: the writer's prompts.
+"""P-03, P-04, and P-05: the writer's prompts.
 
 CONCEPT: sequential-graph. The writer works in two kinds of call: one outline
 call (P-03) that decides the sections, then one call per section (P-04) that
@@ -11,6 +11,12 @@ passage, the answer, the source title and locator) cannot open or close a
 finding or passage tag: those are neutralised, as P-02 and the Self-RAG
 prompts neutralise theirs (outside test review at the Phase 4 close, F-2).
 
+CONCEPT: capped-revise-loop (D-83). P-05 revises one section for the claims
+the critic failed: each failed claim is rewritten to say only what its passage
+says, attached to another of the section's findings, or removed. The failed
+claims are listed with their verdict and reason; claims the checker could not
+check are never listed (D-80).
+
 Raise the version whenever the wording changes, and log it in PROMPTS.md.
 """
 
@@ -18,12 +24,14 @@ import re
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from graph.state import Finding, SubQuestion
+from graph.state import ClaimVerdict, Finding, SubQuestion
 
 OUTLINE_PROMPT_ID = "P-03"
 OUTLINE_VERSION = "v1"
 SECTION_PROMPT_ID = "P-04"
 SECTION_VERSION = "v1"
+REVISE_PROMPT_ID = "P-05"
+REVISE_VERSION = "v1"
 
 OUTLINE_SYSTEM = """You decide the sections of a research brief. You are given the topic, the
 sub-questions that were researched, and the format the reader prefers.
@@ -55,6 +63,30 @@ Rules:
 - Write plainly, in full sentences, with no bullet points."""
 
 SECTION_HUMAN = """Section title: {title}
+
+Findings:
+{finding_blocks}"""
+
+REVISE_SYSTEM = """You correct one section of a research brief. Some of its claims were checked
+against their sources and failed. You are given the section, the failed claims
+with the reason each failed, and the findings.
+
+For each failed claim do exactly one of these:
+- Rewrite it so that it says only what its passage says, keeping its marker.
+- Attach it to a different finding whose passage does support it.
+- Remove it.
+
+Do not change sentences that did not fail. Do not add new claims. Do not state
+anything that is not in a finding. Every factual sentence must still end with a
+finding id in square brackets."""
+
+REVISE_HUMAN = """Section title: {title}
+
+Section text:
+{section_text}
+
+Failed claims:
+{failed_claim_lines}
 
 Findings:
 {finding_blocks}"""
@@ -104,6 +136,37 @@ def build_section_messages(title: str, section_findings: list[Finding]) -> list[
     return [
         SystemMessage(content=SECTION_SYSTEM),
         HumanMessage(content=SECTION_HUMAN.format(title=title, finding_blocks=finding_blocks)),
+    ]
+
+
+def failed_claim_line(failed_verdict: ClaimVerdict) -> str:
+    """One failed claim as P-05 sees it: id, verdict, the claim, and why it failed."""
+    claim_text = neutralise_finding_tags(" ".join(failed_verdict.text.split()))
+    reason = neutralise_finding_tags(" ".join(failed_verdict.reason.split()))
+    return f"{failed_verdict.claim_id} ({failed_verdict.verdict}): {claim_text} Reason: {reason}"
+
+
+def build_revise_messages(
+    title: str,
+    section_text: str,
+    failed_verdicts: list[ClaimVerdict],
+    section_findings: list[Finding],
+) -> list[BaseMessage]:
+    """P-05's messages for one section: its text, its failed claims, its findings only."""
+    return [
+        SystemMessage(content=REVISE_SYSTEM),
+        HumanMessage(
+            content=REVISE_HUMAN.format(
+                title=title,
+                section_text=neutralise_finding_tags(section_text),
+                failed_claim_lines="\n".join(
+                    failed_claim_line(failed_verdict) for failed_verdict in failed_verdicts
+                ),
+                finding_blocks="\n\n".join(
+                    format_finding_block(finding) for finding in section_findings
+                ),
+            )
+        ),
     ]
 
 
