@@ -1,4 +1,4 @@
-"""citation-checker-mcp: does this passage support this claim? One MCP tool.
+"""citation-checker-mcp: does this passage support these claims? Two MCP tools.
 
 CONCEPT: claim-verification (D-70 to D-75). The server's main file: it
 defines the tool and wires the parts together. The check itself is in
@@ -7,6 +7,12 @@ checking.py, the prompt in prompt.py, the settings in config.py.
 - Tool check_claim(claim, source_text): one claim and the passage it cites;
   returns a ClaimCheck (verdict, quote, reason) after the quote check. One
   model call per invocation, two if the reply needs its schema retry.
+- Tool check_claims(claims, source_text): up to six claims that cite one
+  passage (CONCEPT: capped-revise-loop, decision 5, D-81); returns
+  CheckedClaims, one checked verdict per claim in claim order. One P-08b call
+  per invocation, two if its schema retry is needed. A reply whose claim
+  numbers are still wrong after the retry is a tool error, and the critic
+  then checks that group with check_claim, one claim at a time.
 
 The server is stateless and knows nothing about jobs, findings, or drafts,
 so any MCP host can use it unchanged (API_REFERENCE.md).
@@ -35,12 +41,14 @@ from mcp_servers.citation_checker_mcp.config import (
     CitationCheckerConfig,
     load_citation_checker_config,
 )
-from shared.claim_check import ClaimCheck
+from shared.claim_check import MAX_CLAIMS_PER_CHECK, CheckedClaims, ClaimCheck
 
 SERVER_INSTRUCTIONS = (
     "Call check_claim with one factual claim and the passage it cites. It returns a "
     "verdict (supported, partially_supported, or unsupported), the supporting quote "
-    "from the passage for a supported claim, and a one-sentence reason."
+    "from the passage for a supported claim, and a one-sentence reason. Call "
+    "check_claims with up to six claims that cite the same passage to check them in "
+    "one call; it returns one such check per claim, in the order given."
 )
 # Generous bounds that keep one request's prompt small: a claim is a sentence,
 # a passage at most a few thousand characters (VRE_PASSAGE_MAX_CHARS is 1,500).
@@ -80,6 +88,35 @@ def create_server(checker: ClaimChecker) -> FastMCP:
         except CheckerError as error:
             # D-75: a failure is an error with its reason, never a verdict, so
             # a quota or key problem cannot pass for the writer's mistake.
+            raise ToolError(str(error)) from error
+
+    @checker_server.tool
+    async def check_claims(
+        claims: Annotated[
+            list[Annotated[str, Field(min_length=1, max_length=MAX_CLAIM_CHARS)]],
+            Field(
+                min_length=1,
+                max_length=MAX_CLAIMS_PER_CHECK,
+                description="One to six factual claims that cite the same passage, "
+                "each readable on its own.",
+            ),
+        ],
+        source_text: Annotated[
+            str,
+            Field(
+                min_length=1,
+                max_length=MAX_SOURCE_TEXT_CHARS,
+                description="The passage every claim cites.",
+            ),
+        ],
+    ) -> CheckedClaims:
+        """Check each claim against the passage: one verdict, quote, and reason per claim."""
+        if any(not claim.strip() for claim in claims) or not source_text.strip():
+            raise ToolError("claims and source_text must not be blank")
+        try:
+            return CheckedClaims(checks=await checker.check_many(claims, source_text))
+        except CheckerError as error:
+            # D-75, as for check_claim; the critic falls back to single checks (D-81).
             raise ToolError(str(error)) from error
 
     return checker_server
