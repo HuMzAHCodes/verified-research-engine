@@ -1,4 +1,4 @@
-"""ClaimCheck and ClaimChecks: what citation-checker-mcp returns.
+"""ClaimCheck, ClaimChecks, CheckedClaims: what citation-checker-mcp returns.
 
 CONCEPT: claim-verification (D-70, D-74). The schema is the contract between
 the server, which asks the model for it (P-08), and the graph's MCP client,
@@ -11,7 +11,8 @@ returns one numbered check per claim (ClaimChecks). The model numbers its
 checks, but code decides whether the numbers are right: checks_in_claim_order
 accepts a reply only if it holds exactly one check for each claim given, so a
 skipped, repeated, or invented number can never leave a claim unchecked or
-give one claim another's verdict.
+give one claim another's verdict. The check_claims tool returns the accepted
+checks as CheckedClaims, in claim order, without the numbers.
 """
 
 from typing import Literal
@@ -40,6 +41,16 @@ class NumberedClaimCheck(ClaimCheck):
 
 class ClaimChecks(BaseModel):
     checks: list[NumberedClaimCheck]
+
+
+class CheckedClaims(BaseModel):
+    """What the check_claims tool returns: one checked verdict per claim, in claim order.
+
+    An object around the list, not a bare list, because an MCP tool's
+    structured result is an object; the position in the list is the claim.
+    """
+
+    checks: list[ClaimCheck]
 
 
 class ClaimNumbersMismatch(ValueError):
