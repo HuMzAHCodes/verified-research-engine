@@ -108,7 +108,14 @@ class Settings(BaseSettings):
     # Caps and limits. Field(ge=..., le=...) rejects out-of-range values at
     # start-up: VRE_MAX_SUB_QUESTIONS=50 fails here, not as a huge bill later.
     vre_max_sub_questions: int = Field(default=6, ge=1, le=10)
+    # The critic's cap on revision rounds (FR-VER-06, D-83): at most this many
+    # times failed claims go back to the writer, so at most one more round of
+    # checks than this.
     vre_max_revisions: int = Field(default=3, ge=0, le=10)
+    # The critic's calls in flight at once (D-82): checks, and its P-07 and
+    # P-09 calls. The limiters still space the requests; three keeps them busy
+    # while each reply takes about 15 s.
+    vre_critic_concurrency: int = Field(default=3, ge=1, le=6)
     vre_passage_max_chars: int = Field(default=1500, ge=200)
 
     # CONCEPT: shared-throttle (D-43), chat-provider-setting (D-65). One rate
