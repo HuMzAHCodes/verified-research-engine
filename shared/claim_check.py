@@ -25,6 +25,12 @@ PASSING_VERDICT = "supported"
 # The most claims one check_claims call may carry: the checker set's largest
 # group of claims citing one passage, the size P-08b is measured at (D-81).
 MAX_CLAIMS_PER_CHECK = 6
+# CONCEPT: capped-revise-loop, decision 4 (D-80). The fixed words the server
+# puts in a tool error when the model's daily quota is used up, and the words
+# the graph's client looks for to tell that failure apart from one failed
+# check. One constant on both sides, so the wording cannot drift: code reads
+# code's own message here, never a model's text.
+DAILY_QUOTA_USED_UP = "the daily quota is used up"
 
 
 class ClaimCheck(BaseModel):
