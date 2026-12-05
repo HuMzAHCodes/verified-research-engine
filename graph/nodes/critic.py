@@ -104,16 +104,12 @@ def sections_to_check(draft: list[Section], previous_verdicts: list[ClaimVerdict
     """
     if not previous_verdicts:
         return {section.title for section in draft}
-    return {
-        verdict.section
-        for verdict in previous_verdicts
-        if not verdict.passed and not verdict.unverified
-    }
+    return {verdict.section for verdict in previous_verdicts if verdict.needs_revision}
 
 
 def revisable_failures(verdicts: list[ClaimVerdict]) -> list[ClaimVerdict]:
     """The failed claims a revision could fix; checker failures are not among them (D-80)."""
-    return [verdict for verdict in verdicts if not verdict.passed and not verdict.unverified]
+    return [verdict for verdict in verdicts if verdict.needs_revision]
 
 
 def conflict_questions(
