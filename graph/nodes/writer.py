@@ -7,6 +7,14 @@ everything the model returns is checked in code before it enters the draft.
 
 Requirements: FR-WRT-01 (one call per section), FR-WRT-03 (only that
 section's findings reach the writer).
+
+CONCEPT: capped-revise-loop (D-83). When the critic sends failed claims back,
+the writer runs again in revise mode: no outline, no new sections, one P-05
+call for each section holding a claim that needs revision, with that
+section's findings only. Every other section is returned untouched. The
+revision gets P-04's marker check, and a change to a sentence that did not
+fail is logged as a warning for the trace, not treated as an error
+(PROMPTS.md, P-05). Requirements: FR-WRT-04, FR-VER-05.
 """
 
 import logging
@@ -18,7 +26,7 @@ from typing import Any
 from graph.llm import ModelGateway
 from graph.prompts import writer as writer_prompts
 from graph.schemas import Outline, OutlineSection, SectionDraft
-from graph.state import Finding, Section, SubQuestion
+from graph.state import ClaimVerdict, Finding, Section, SubQuestion
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +45,12 @@ async def writer_node(
     *,
     gateway: ModelGateway,
 ) -> dict[str, list[Section]]:
-    """Outline, check the outline, then write each section from its own findings."""
+    """Outline, check the outline, then write each section from its own findings.
+
+    In the revise loop, revise the sections with failed claims instead.
+    """
+    if is_revision(state):
+        return await revise_sections(state, gateway)
     sub_questions: list[SubQuestion] = state["sub_questions"]
     findings_by_question = group_findings_with_evidence(state.get("findings", []))
     if not findings_by_question:
@@ -81,9 +94,108 @@ async def writer_node(
                 # The outline's title, not the model's: a section cannot be renamed.
                 title=outline_section.title,
                 text=remove_unknown_markers(section_draft.text, allowed_finding_ids),
+                sub_question_ids=list(outline_section.sub_question_ids),
             )
         )
     return {"draft": draft}
+
+
+def is_revision(state: Mapping[str, Any]) -> bool:
+    """True when the critic has sent failed claims back: verdicts, loop not ended, work to do."""
+    claim_verdicts: list[ClaimVerdict] = state.get("claim_verdicts", [])
+    return (
+        bool(claim_verdicts)
+        and not state.get("loop_stop_reason")
+        and any(verdict.needs_revision for verdict in claim_verdicts)
+    )
+
+
+def findings_for_section(
+    section: Section, findings_by_question: dict[str, list[Finding]], all_findings: list[Finding]
+) -> list[Finding]:
+    """The findings the section was written from: its sub-questions' (FR-WRT-03).
+
+    A section with no recorded sub-questions (none in this project's runs,
+    which record them from Phase 5) falls back to the findings its markers cite.
+    """
+    if section.sub_question_ids:
+        return [
+            finding
+            for question_id in section.sub_question_ids
+            for finding in findings_by_question.get(question_id, [])
+        ]
+    cited_ids = {
+        cited_id.strip()
+        for marker_match in MARKER_PATTERN.finditer(section.text)
+        for cited_id in marker_match.group(1).split(",")
+    }
+    return [finding for finding in all_findings if finding.id in cited_ids and finding.found]
+
+
+def count_untouched_pieces_changed(
+    original_text: str, revised_text: str, failed_finding_ids: set[str]
+) -> int:
+    """How many cited pieces that did not fail are no longer in the revised text, word for word.
+
+    A piece is the text up to and including one marker. One whose ids are
+    all outside the failed claims' should come back unchanged; a count above
+    zero is logged, as P-05 is told not to change them.
+    """
+    changed_count = 0
+    position = 0
+    for marker_match in MARKER_PATTERN.finditer(original_text):
+        piece = original_text[position : marker_match.end()].strip()
+        position = marker_match.end()
+        cited_ids = {cited_id.strip() for cited_id in marker_match.group(1).split(",")}
+        if piece and not cited_ids & failed_finding_ids and piece not in revised_text:
+            changed_count += 1
+    return changed_count
+
+
+async def revise_sections(
+    state: Mapping[str, Any], gateway: ModelGateway
+) -> dict[str, list[Section]]:
+    """P-05 for each section with claims that need revision; every other section as it was."""
+    claim_verdicts: list[ClaimVerdict] = state["claim_verdicts"]
+    all_findings: list[Finding] = state.get("findings", [])
+    findings_by_question = group_findings_with_evidence(all_findings)
+
+    revised_draft: list[Section] = []
+    for section in state["draft"]:
+        failed_verdicts = [
+            verdict
+            for verdict in claim_verdicts
+            if verdict.section == section.title and verdict.needs_revision
+        ]
+        if not failed_verdicts:
+            revised_draft.append(section)
+            continue
+        section_findings = findings_for_section(section, findings_by_question, all_findings)
+        section_draft = await gateway.structured(
+            SectionDraft,
+            writer_prompts.build_revise_messages(
+                section.title, section.text, failed_verdicts, section_findings
+            ),
+            prompt_id=writer_prompts.REVISE_PROMPT_ID,
+            prompt_version=writer_prompts.REVISE_VERSION,
+            tier="writer",
+        )
+        revised_text = remove_unknown_markers(
+            section_draft.text, {finding.id for finding in section_findings}
+        )
+        failed_finding_ids = {
+            verdict.finding_id for verdict in failed_verdicts if verdict.finding_id
+        }
+        changed_count = count_untouched_pieces_changed(
+            section.text, revised_text, failed_finding_ids
+        )
+        if changed_count:
+            logger.warning(
+                "P-05 changed %d sentences of %r that did not fail", changed_count, section.title
+            )
+        # The title and sub-questions stay the section's own: a revision cannot rename it.
+        revised_draft.append(section.model_copy(update={"text": revised_text}))
+    return {"draft": revised_draft}
 
 
 def group_findings_with_evidence(findings: list[Finding]) -> dict[str, list[Finding]]:
