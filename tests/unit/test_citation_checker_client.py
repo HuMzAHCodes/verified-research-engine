@@ -9,15 +9,17 @@ port and no model: the checker wraps a ScriptedModel.
 import pytest
 from fastmcp import FastMCP
 
+import mcp_servers.citation_checker_mcp.checking
 from graph.citation_checker_client import (
     CitationCheckerClient,
     CitationCheckerUnavailable,
     ClaimCheckError,
+    DailyQuotaUsedUp,
 )
 from mcp_servers.citation_checker_mcp.checking import QUOTE_NOT_FOUND_REASON, ClaimChecker
 from mcp_servers.citation_checker_mcp.server import create_server
-from shared.claim_check import ClaimCheck
-from tests.conftest import ScriptedModel
+from shared.claim_check import DAILY_QUOTA_USED_UP, ClaimCheck
+from tests.conftest import ScriptedModel, http_error
 from tests.unit.test_vendor_errors import gemini_per_day
 
 PASSAGE = "Walmart accounted for approximately 85% of our total revenue in fiscal 2025."
@@ -61,6 +63,46 @@ async def test_a_failed_check_is_a_claim_check_error_with_the_servers_reason():
 
     # The server answered, so the server itself is still usable.
     assert not isinstance(raised.value, CitationCheckerUnavailable)
+
+
+async def test_a_used_up_daily_quota_is_told_apart_so_the_critic_can_stop_the_run():
+    # D-80: no later check can pass until the quota resets.
+    server = checker_server(gemini_per_day())
+
+    async with CitationCheckerClient.connect(server) as checker:
+        with pytest.raises(DailyQuotaUsedUp) as raised:
+            await checker.check_claim(CLAIM, PASSAGE)
+
+    # Still a ClaimCheckError, so code that catches every failed check sees it.
+    assert isinstance(raised.value, ClaimCheckError)
+    assert DAILY_QUOTA_USED_UP in str(raised.value)
+
+
+async def test_one_check_failing_after_its_retries_is_not_mistaken_for_the_quota(monkeypatch):
+    # D-80: this marks one claim "checker failed"; it does not stop the run.
+    async def skip_wait(wait_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_servers.citation_checker_mcp.checking, "wait_before_retry", skip_wait)
+    server = checker_server(http_error(503), http_error(503), http_error(503))
+
+    async with CitationCheckerClient.connect(server) as checker:
+        with pytest.raises(ClaimCheckError, match="failed after 3 attempts") as raised:
+            await checker.check_claim(CLAIM, PASSAGE)
+
+    assert type(raised.value) is ClaimCheckError
+
+
+async def test_a_bad_key_is_one_failed_check_for_the_circuit_breaker():
+    # D-80, decided while building: no fixed words for a refused key, so the
+    # critic's breaker stops the run after three, instead of parsing vendor text.
+    server = checker_server(http_error(401))
+
+    async with CitationCheckerClient.connect(server) as checker:
+        with pytest.raises(ClaimCheckError, match="401") as raised:
+            await checker.check_claim(CLAIM, PASSAGE)
+
+    assert type(raised.value) is ClaimCheckError
 
 
 async def test_a_server_without_check_claim_is_refused_before_any_check():
