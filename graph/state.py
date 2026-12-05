@@ -12,18 +12,24 @@ call returns. A node is the only place that converts one into the other.
 Fields are added as the nodes that write them are built (DATABASE_SCHEMA.md):
 phase 1 has the topic, the sub-questions, the findings, and the draft; phase 3
 adds search_failures, and WebResearchTask, the input of one parallel branch;
-phase 4 adds DocumentResearchTask, the input of one document branch.
+phase 4 adds DocumentResearchTask, the input of one document branch; phase 5
+adds the critic's ClaimVerdict and Conflict, and claim_verdicts, conflicts,
+revise_count, and loop_stop_reason (concept capped-revise-loop).
 """
 
 import operator
 from typing import Annotated, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from typing_extensions import TypedDict
 
 # Where a sub-question is researched. Shared by the planner's schema and the
 # run state, so the allowed values are written down once.
 Route = Literal["document", "web", "both"]
+# A claim's verdict, as citation-checker-mcp gives it (shared/claim_check.py).
+Verdict = Literal["supported", "partially_supported", "unsupported"]
+# Why the revise loop ended; empty while it may go on (D-79, D-83).
+LoopStopReason = Literal["", "all_supported", "cap_reached", "no_progress", "budget"]
 
 
 class SubQuestion(BaseModel):
@@ -59,6 +65,65 @@ class Section(BaseModel):
     text: str
 
 
+class ClaimVerdict(BaseModel):
+    """One claim of the draft and what the critic found for it.
+
+    CONCEPT: capped-revise-loop (D-77, D-78, D-80, D-84). The claim id (C1,
+    C2) is given by code in draft order and renumbered every round. The
+    finding id comes from the cited unit the claim was split from, never
+    from a model; for a unit citing two findings it is the first, and the
+    reason names the other. unverified marks a claim that will reach the
+    brief without passing: its check failed, or it still failed when the
+    loop ended. It is labelled there, never removed.
+
+    The rules a model cannot be trusted to keep are checked here, so no node
+    can put a contradictory verdict into the run (DATABASE_SCHEMA.md, "Rules
+    the models cannot express").
+    """
+
+    claim_id: str
+    section: str
+    text: str
+    finding_id: str | None = None
+    verdict: Verdict
+    quote: str = ""
+    reason: str = ""
+    unverified: bool = False
+
+    @model_validator(mode="after")
+    def verdict_fits_its_evidence(self) -> "ClaimVerdict":
+        # A supported verdict rests on a quote from the passage (FR-VER-03).
+        if self.verdict == "supported" and not self.quote.strip():
+            raise ValueError(f"{self.claim_id}: a supported verdict needs its quote")
+        # A claim with no citation fails without a check (FR-VER-04).
+        if self.finding_id is None and self.verdict != "unsupported":
+            raise ValueError(f"{self.claim_id}: a claim with no finding must be unsupported")
+        # Only a claim that did not pass can be labelled unverified (FR-VER-07).
+        if self.unverified and self.verdict == "supported":
+            raise ValueError(f"{self.claim_id}: a supported claim cannot be unverified")
+        return self
+
+    @property
+    def passed(self) -> bool:
+        """True only for a supported claim; partially_supported fails (PROMPTS.md, P-08)."""
+        return self.verdict == "supported"
+
+
+class Conflict(BaseModel):
+    """A document finding and a web finding on one sub-question that cannot both be true.
+
+    CONCEPT: capped-revise-loop, decision 9 (D-85). Found by P-09 in round 0;
+    code keeps it only if it names one document finding and one web finding
+    from that sub-question, and gives it its id.
+    """
+
+    id: str
+    sub_question_id: str
+    document_finding_id: str
+    web_finding_id: str
+    note: str
+
+
 class RunState(TypedDict, total=False):
     """Everything one research run holds.
 
@@ -83,6 +148,16 @@ class RunState(TypedDict, total=False):
     # runs after all of them, in research_check, by counting these lines.
     search_failures: Annotated[list[str], operator.add]
     draft: list[Section]
+    # CONCEPT: capped-revise-loop. No reducer on these four: each is replaced
+    # by what the critic returns. claim_verdicts holds every claim of the
+    # current draft each round, the verdicts of sections not revised carried
+    # into the new list (D-83); conflicts is set in round 0 only (D-85).
+    claim_verdicts: list[ClaimVerdict]
+    conflicts: list[Conflict]
+    # Revision rounds so far: raised by one each time the critic sends failed
+    # claims back to the writer; capped by MAX_CLAIM_REVISIONS (FR-VER-06).
+    revise_count: int
+    loop_stop_reason: LoopStopReason
 
 
 class WebResearchTask(TypedDict):
