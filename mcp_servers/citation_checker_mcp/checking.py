@@ -25,7 +25,9 @@ it happens again, so no claim is ever left unchecked or given another's
 verdict. The quote check then runs on each claim's own check.
 
 A failure raises CheckerError with a plain message; the server turns it into
-an MCP tool error (D-75).
+an MCP tool error (D-75). A used-up daily quota is named with the shared
+DAILY_QUOTA_USED_UP words, which the graph's client reads to stop the run
+(D-80).
 """
 
 import asyncio
@@ -45,6 +47,7 @@ from mcp_servers.citation_checker_mcp.prompt import (
     build_messages,
 )
 from shared.claim_check import (
+    DAILY_QUOTA_USED_UP,
     MAX_CLAIMS_PER_CHECK,
     PASSING_VERDICT,
     ClaimCheck,
@@ -205,7 +208,7 @@ class ClaimChecker:
                 used_up_quota = daily_quota_used_up(error)
                 if used_up_quota is not None:
                     raise CheckerError(
-                        f"{prompt_id} ({self.model_name}): the daily quota is used up "
+                        f"{prompt_id} ({self.model_name}): {DAILY_QUOTA_USED_UP} "
                         f"({used_up_quota}). It resets once a day, so a retry cannot help"
                     ) from error
                 if not is_transient_error(error):
