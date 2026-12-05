@@ -1,4 +1,4 @@
-"""The claim check: P-08 on the model, then the quote check in code.
+"""The claim check: P-08 or P-08b on the model, then the quote check in code.
 
 CONCEPT: claim-verification (D-70, D-73 to D-75). One claim at a time:
 
@@ -16,19 +16,42 @@ CONCEPT: claim-verification (D-70, D-73 to D-75). One claim at a time:
    approving a claim on a quote it invented, and this catches it with no
    model call.
 
+CONCEPT: capped-revise-loop, decision 5 (D-81). check_many sends up to six
+claims that cite one passage in one P-08b call, through the same limiter and
+the same retries. A reply whose claim numbers are wrong (a claim skipped,
+checked twice, or a number never given) counts as a reply that does not fit:
+it gets the one schema retry with the mismatch shown, and fails the call if
+it happens again, so no claim is ever left unchecked or given another's
+verdict. The quote check then runs on each claim's own check.
+
 A failure raises CheckerError with a plain message; the server turns it into
 an MCP tool error (D-75).
 """
 
 import asyncio
 import logging
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from pydantic import BaseModel
 
-from mcp_servers.citation_checker_mcp.prompt import PROMPT_ID, build_messages
-from shared.claim_check import PASSING_VERDICT, ClaimCheck
+from mcp_servers.citation_checker_mcp.prompt import (
+    BATCH_PROMPT_ID,
+    PROMPT_ID,
+    build_batch_messages,
+    build_messages,
+)
+from shared.claim_check import (
+    MAX_CLAIMS_PER_CHECK,
+    PASSING_VERDICT,
+    ClaimCheck,
+    ClaimChecks,
+    ClaimNumbersMismatch,
+    checks_in_claim_order,
+)
 from shared.schema_repair import describe_schema_failure, repair_instruction
 from shared.text_matching import occurs_in
 from shared.vendor_errors import (
@@ -46,6 +69,9 @@ SCHEMA_ATTEMPTS = 2
 # The first wait after a transient failure that is not a 429 (shared-throttle).
 RETRY_WAIT_SECONDS = 2.0
 QUOTE_NOT_FOUND_REASON = "quote not found in source"
+
+# What one structured call hands back once its reply is accepted.
+AcceptedReply = TypeVar("AcceptedReply")
 
 
 class CheckerError(RuntimeError):
@@ -80,7 +106,7 @@ async def wait_before_retry(wait_seconds: float) -> None:
 
 
 class ClaimChecker:
-    """Checks one claim against one passage, with its own limiter and retries."""
+    """Checks claims against their passage, with its own limiter and retries."""
 
     def __init__(
         self,
@@ -92,54 +118,101 @@ class ClaimChecker:
     ) -> None:
         self.chat_model = chat_model
         self.structured_model = chat_model.with_structured_output(ClaimCheck, include_raw=True)
+        self.batch_structured_model = chat_model.with_structured_output(
+            ClaimChecks, include_raw=True
+        )
         self.model_name = model_name
+        # One limiter for both prompts: P-08 and P-08b spend the same model's quota.
         self.rate_limiter = build_rate_limiter(requests_per_second)
         self.retry_wait_seconds = retry_wait_seconds
         self.rate_limit_wait_seconds = rate_limit_wait_seconds
 
     async def check(self, claim: str, source_text: str) -> ClaimCheck:
         """The checked verdict for one claim: P-08, its one schema retry, the quote check."""
-        conversation = build_messages(claim, source_text)
+        parsed_check = await self._structured_reply(
+            structured_model=self.structured_model,
+            schema=ClaimCheck,
+            conversation=build_messages(claim, source_text),
+            prompt_id=PROMPT_ID,
+            accept_parsed=lambda parsed: parsed,
+        )
+        return apply_quote_check(parsed_check, source_text)
+
+    async def check_many(self, claims: list[str], source_text: str) -> list[ClaimCheck]:
+        """One checked verdict per claim, in claim order, from one P-08b call (D-81)."""
+        if not 1 <= len(claims) <= MAX_CLAIMS_PER_CHECK:
+            # The server refuses such a call before it reaches here.
+            raise ValueError(f"check_many takes 1 to {MAX_CLAIMS_PER_CHECK} claims")
+        ordered_checks = await self._structured_reply(
+            structured_model=self.batch_structured_model,
+            schema=ClaimChecks,
+            conversation=build_batch_messages(claims, source_text),
+            prompt_id=BATCH_PROMPT_ID,
+            accept_parsed=lambda parsed: checks_in_claim_order(parsed, len(claims)),
+        )
+        return [apply_quote_check(check, source_text) for check in ordered_checks]
+
+    async def _structured_reply(
+        self,
+        structured_model: Any,
+        schema: type[BaseModel],
+        conversation: list[BaseMessage],
+        prompt_id: str,
+        accept_parsed: Callable[[Any], AcceptedReply],
+    ) -> AcceptedReply:
+        """A reply that fits its schema and passes accept_parsed, with one schema retry (G-8).
+
+        accept_parsed may raise ClaimNumbersMismatch: for P-08b a reply can fit
+        ClaimChecks and still check the wrong claims, which is treated as not
+        fitting, so the retry shows the model what it got wrong.
+        """
         for schema_attempt in range(1, SCHEMA_ATTEMPTS + 1):
-            reply = await self._send_with_retries(conversation)
-            parsed_check = reply.get("parsed")
-            if parsed_check is not None:
-                return apply_quote_check(parsed_check, source_text)
+            reply = await self._send_with_retries(structured_model, conversation, prompt_id)
+            parsed_reply = reply.get("parsed")
+            if parsed_reply is not None:
+                try:
+                    return accept_parsed(parsed_reply)
+                except ClaimNumbersMismatch as mismatch:
+                    # The repair message reads the problem from parsing_error.
+                    reply = {**reply, "parsed": None, "parsing_error": mismatch}
             if schema_attempt == SCHEMA_ATTEMPTS:
                 raise CheckerError(
-                    f"{PROMPT_ID} ({self.model_name}): the reply did not fit ClaimCheck "
+                    f"{prompt_id} ({self.model_name}): the reply did not fit {schema.__name__} "
                     f"after {SCHEMA_ATTEMPTS} tries: {describe_schema_failure(reply)}"
                 )
             logger.warning(
-                "%s (%s): reply did not fit ClaimCheck, retrying once: %s",
-                PROMPT_ID,
+                "%s (%s): reply did not fit %s, retrying once: %s",
+                prompt_id,
                 self.model_name,
+                schema.__name__,
                 describe_schema_failure(reply),
             )
             conversation = [
                 *conversation,
-                HumanMessage(content=repair_instruction(ClaimCheck, reply)),
+                HumanMessage(content=repair_instruction(schema, reply)),
             ]
         raise AssertionError("unreachable")  # the loop always returns or raises
 
-    async def _send_with_retries(self, conversation: list[BaseMessage]) -> dict:
+    async def _send_with_retries(
+        self, structured_model: Any, conversation: list[BaseMessage], prompt_id: str
+    ) -> dict:
         """One request, retrying only failures a wait can fix (the gateway's rules, D-74)."""
         for transport_attempt in range(1, TRANSPORT_ATTEMPTS + 1):
             await self.rate_limiter.aacquire()
             try:
-                return await self.structured_model.ainvoke(conversation)
+                return await structured_model.ainvoke(conversation)
             except Exception as error:
                 used_up_quota = daily_quota_used_up(error)
                 if used_up_quota is not None:
                     raise CheckerError(
-                        f"{PROMPT_ID} ({self.model_name}): the daily quota is used up "
+                        f"{prompt_id} ({self.model_name}): the daily quota is used up "
                         f"({used_up_quota}). It resets once a day, so a retry cannot help"
                     ) from error
                 if not is_transient_error(error):
-                    raise CheckerError(f"{PROMPT_ID} ({self.model_name}): {error}") from error
+                    raise CheckerError(f"{prompt_id} ({self.model_name}): {error}") from error
                 if transport_attempt == TRANSPORT_ATTEMPTS:
                     raise CheckerError(
-                        f"{PROMPT_ID} ({self.model_name}): failed after {TRANSPORT_ATTEMPTS} "
+                        f"{prompt_id} ({self.model_name}): failed after {TRANSPORT_ATTEMPTS} "
                         f"attempts: {error}{rate_limit_report(error)}"
                     ) from error
                 wait_seconds = retry_wait_seconds(
@@ -147,7 +220,7 @@ class ClaimChecker:
                 )
                 logger.warning(
                     "%s (%s): transient error (attempt %d of %d), retrying in %.1f s: %s",
-                    PROMPT_ID,
+                    prompt_id,
                     self.model_name,
                     transport_attempt,
                     TRANSPORT_ATTEMPTS,
