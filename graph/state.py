@@ -59,10 +59,16 @@ class Finding(BaseModel):
 
 
 class Section(BaseModel):
-    """One section of the draft brief."""
+    """One section of the draft brief.
+
+    sub_question_ids are the sub-questions the outline gave the section
+    (P-03), kept so a revision (P-05) sees exactly the findings the section
+    was written from (FR-WRT-03; capped-revise-loop, decided while building).
+    """
 
     title: str
     text: str
+    sub_question_ids: list[str] = []
 
 
 class ClaimVerdict(BaseModel):
@@ -107,6 +113,15 @@ class ClaimVerdict(BaseModel):
     def passed(self) -> bool:
         """True only for a supported claim; partially_supported fails (PROMPTS.md, P-08)."""
         return self.verdict == "supported"
+
+    @property
+    def needs_revision(self) -> bool:
+        """Failed, and something the writer can fix: not already unverified (D-80, D-83).
+
+        The critic and the writer both decide by this, so the sections the
+        writer revises are exactly the sections the critic checks next.
+        """
+        return not self.passed and not self.unverified
 
 
 class Conflict(BaseModel):
