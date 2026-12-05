@@ -14,13 +14,23 @@ serves a run's checks:
     async with CitationCheckerClient.connect(settings.vre_citation_checker_mcp_url) as checker:
         claim_check = await checker.check_claim(claim, source_text)
 
-Failures come as one exception family, ClaimCheckError, in two kinds:
+Failures come as one exception family, ClaimCheckError, in three kinds:
 
 - ClaimCheckError itself: the server answered with a reason, and this check
-  failed (the model's daily quota used up, retries used up, a bad key). Never
-  a verdict (D-75): the critic decides what a failed check means.
+  failed (retries used up, the schema failed twice, a bad key). Never a
+  verdict (D-75). The critic marks that claim "checker failed", and three in
+  a row stop the run (D-80).
+- DailyQuotaUsedUp, a subclass: the model's daily quota is used up, so no
+  later check can succeed until it resets. The critic stops the run (D-80).
+  Recognised by the shared DAILY_QUOTA_USED_UP words in the server's message.
 - CitationCheckerUnavailable, a subclass: the server cannot be used at all
-  (not running, stopped answering, missing its tool, wrong shape).
+  (not running, stopped answering, missing its tool, wrong shape). The critic
+  stops the run.
+
+CONCEPT: capped-revise-loop, decision 4 (D-80). A bad key has no fixed words
+of its own (the server passes on the vendor's refusal), so it is a plain
+ClaimCheckError and the critic's circuit breaker stops the run after three
+failed checks, rather than this client parsing a vendor's text.
 """
 
 from collections.abc import AsyncIterator
@@ -33,7 +43,7 @@ from langsmith import traceable
 from pydantic import ValidationError
 
 from graph.mcp_client import server_label_for
-from shared.claim_check import ClaimCheck
+from shared.claim_check import DAILY_QUOTA_USED_UP, ClaimCheck
 
 CHECK_TOOL_NAME = "check_claim"
 # A check is one model request, two with its schema retry, and the server may
@@ -47,8 +57,19 @@ class ClaimCheckError(RuntimeError):
     """citation-checker-mcp could not check this claim; the message is the server's reason."""
 
 
+class DailyQuotaUsedUp(ClaimCheckError):
+    """The checker's model has used up its daily quota; no check can pass until it resets."""
+
+
 class CitationCheckerUnavailable(ClaimCheckError):
     """citation-checker-mcp cannot be used; the message says why and what to do."""
+
+
+def error_for_tool_failure(server_reason: str) -> ClaimCheckError:
+    """DailyQuotaUsedUp if the server says the quota is used up, else ClaimCheckError."""
+    if DAILY_QUOTA_USED_UP in server_reason:
+        return DailyQuotaUsedUp(server_reason)
+    return ClaimCheckError(server_reason)
 
 
 def without_self(inputs: dict[str, Any]) -> dict[str, Any]:
@@ -117,8 +138,9 @@ class CitationCheckerClient:
                 CHECK_TOOL_NAME, {"claim": claim, "source_text": source_text}
             )
         except ToolError as error:
-            # The server answered with a reason: this check failed.
-            raise ClaimCheckError(str(error)) from error
+            # The server answered with a reason: this check failed, or the
+            # quota is used up for the day (D-80).
+            raise error_for_tool_failure(str(error)) from error
         except Exception as error:
             # No answer at all: a lost connection or the call's time limit.
             raise CitationCheckerUnavailable(
