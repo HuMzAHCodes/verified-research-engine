@@ -17,6 +17,13 @@ It prints what "What we measured" needs and the gate's answer, ADOPT or DO
 NOT ADOPT. Like the single-check run, it asserts only what must never happen:
 a case that must fail coming back "supported". The adoption itself is
 recorded by hand, from the printed report.
+
+Measured in Phase 5: 22 of 26 exact, 24 of 26 pass or fail, C18 approved, so
+batching was not adopted (D-81) and the critic checks one claim per call. The
+test is marked xfail: it still runs and prints its report for a later
+re-measurement (a new checker model or P-08b version), without turning the
+live suite red while the known result stands. If it ever passes, pytest
+reports it as XPASS: the cue to re-run the gate and revisit D-81.
 """
 
 import time
@@ -52,6 +59,7 @@ def groups_by_passage(cases: list[dict]) -> list[list[dict]]:
     return groups
 
 
+@pytest.mark.xfail(reason="P-08b not adopted: approved C18 on the checker set (D-81)", strict=False)
 async def test_check_claims_against_the_single_checks_on_the_checker_set():
     server_url = settings.vre_citation_checker_mcp_url
     if not server_is_listening(server_url):
