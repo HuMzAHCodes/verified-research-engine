@@ -24,6 +24,26 @@ then each document branch added its Self-RAG embeddings (2).
 
 Transport retries also spend the budget (D-43) and have no reserve beyond
 the doubling; the live run measures how close a real run comes.
+
+CONCEPT: capped-revise-loop, decision 3 (D-79). The plan's budget has no room
+for the critic, whose cost depends on a draft that does not exist when the
+planner sizes it. So the critic refits the budget at each of its steps: the
+limit becomes what has been sent plus that step's worst case, never above
+the ceiling the run started with. A bug that loops inside a step still hits
+that step's limit; the ceiling still bounds the whole run. Before a revision
+round, revision_round_fits says whether the round's worst case fits under
+the ceiling; if not, the critic ends the loop ("budget") instead of failing
+the run. The worst cases, each chat call doubled for its schema retry:
+
+    round 0, before splitting   (sections with cited units x P-07
+                                 + sub-questions with both kinds of finding x P-09) x 2
+    the checks                  1 per claim
+    a revision round            failed sections x (P-05 + P-07) x 2
+                                + those sections' claims in the last round
+
+A check is one request to citation-checker-mcp, not through the gateway, so
+nothing counts it on its own: the critic calls spend_check_request once per
+check. The server's own retries are not seen here (D-79).
 """
 
 import logging
@@ -57,6 +77,68 @@ def planned_request_budget(sub_questions: list[SubQuestion]) -> int:
         + len(sub_questions)  # at most one section per sub-question
     )
     return chat_calls * REQUESTS_PER_CHAT_CALL
+
+
+def critic_round_zero_requests(sections_with_units: int, conflict_questions: int) -> int:
+    """The most requests round 0's model calls can need: P-07 per section, P-09 per question."""
+    return (sections_with_units + conflict_questions) * REQUESTS_PER_CHAT_CALL
+
+
+def critic_check_requests(claim_count: int) -> int:
+    """The requests the checks of a round spend: one per claim (D-79)."""
+    return claim_count
+
+
+def revision_round_requests(failed_sections: int, last_round_claims: int) -> int:
+    """The most requests one revision round can need.
+
+    For each failed section, P-05 rewrites it and P-07 splits it again, each
+    with its schema retry; then each of its claims is checked once, counted
+    from the last round, since P-05 may remove claims but may not add any.
+    """
+    rewrite_and_split_calls = failed_sections * 2  # P-05 and P-07
+    return rewrite_and_split_calls * REQUESTS_PER_CHAT_CALL + critic_check_requests(
+        last_round_claims
+    )
+
+
+def fit_budget_to_critic_step(worst_requests: int, step_name: str) -> int | None:
+    """Set the limit to what has been sent plus this step's worst case, never above the ceiling.
+
+    Unlike fit_budget_to_plan, this may raise the limit: the critic's cost
+    was not in the plan (D-79). Outside a run there is no budget: None.
+    """
+    budget = current_call_budget()
+    if budget is None:
+        return None
+    budget.limit = min(budget.ceiling, budget.requests_sent + worst_requests)
+    logger.info(
+        "run budget: %d requests for %s (%d already sent, step worst case %d, ceiling %d)",
+        budget.limit,
+        step_name,
+        budget.requests_sent,
+        worst_requests,
+        budget.ceiling,
+    )
+    return budget.limit
+
+
+def revision_round_fits(worst_requests: int) -> bool:
+    """True if one more revision round can be afforded under the ceiling (D-79).
+
+    Outside a run there is no budget, so any round fits.
+    """
+    budget = current_call_budget()
+    if budget is None:
+        return True
+    return budget.requests_sent + worst_requests <= budget.ceiling
+
+
+def spend_check_request() -> None:
+    """Count one check against the run's budget, or stop the run if it is used up."""
+    budget = current_call_budget()
+    if budget is not None:
+        budget.spend("P-08")
 
 
 def fit_budget_to_plan(sub_questions: list[SubQuestion]) -> int | None:
