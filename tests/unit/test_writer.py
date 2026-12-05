@@ -3,14 +3,18 @@
 CONCEPT: sequential-graph. ScriptedModel plays the 14b writer model: first the
 outline reply, then one reply per section. received_conversations shows what
 each call was given, which is how TC-WRT-03 checks the prompt contents.
+
+CONCEPT: capped-revise-loop (D-83). Revise mode: only the sections holding a
+claim that needs revision get a P-05 call, with that section's findings and
+failed claims only; the others come back untouched (TC-WRT-04, TC-VER-05).
 """
 
 import pytest
 
 from graph.nodes.writer import WriterError, check_outline, writer_node
-from graph.prompts.writer import build_section_messages
+from graph.prompts.writer import REVISE_SYSTEM, build_section_messages
 from graph.schemas import OutlineSection
-from graph.state import Finding, SubQuestion
+from graph.state import ClaimVerdict, Finding, Section, SubQuestion
 from tests.conftest import ScriptedModel
 
 TOPIC = "Due diligence on Symbotic"
@@ -290,3 +294,174 @@ def test_a_missed_question_joins_the_last_section_when_no_room_is_left():
 
     assert [section.title for section in checked] == ["One", "Two", "Three"]
     assert checked[-1].sub_question_ids == ["Q1", "Q2", "Q3"]
+
+
+# ---------------------------------------------------------------------------
+# CONCEPT: capped-revise-loop: revise mode (P-05)
+# ---------------------------------------------------------------------------
+
+
+async def test_the_first_draft_records_each_sections_sub_questions(make_gateway):
+    writer_model = ScriptedModel(
+        scripted_replies=[
+            THREE_SECTION_OUTLINE,
+            section_reply("Robots. [Q1-F1]"),
+            section_reply("A retailer. [Q2-F1]"),
+            section_reply("Concentration. [Q3-F1]"),
+        ]
+    )
+
+    writer_update = await writer_node(
+        writer_state(), gateway=make_gateway(writer_model=writer_model)
+    )
+
+    assert [section.sub_question_ids for section in writer_update["draft"]] == [
+        ["Q1"],
+        ["Q2"],
+        ["Q3"],
+    ]
+
+
+DRAFT = [
+    Section(
+        title="Products",
+        text="Symbotic sells robots. [Q1-F1] It also sells software. [Q1-F2]",
+        sub_question_ids=["Q1"],
+    ),
+    Section(
+        title="Customers", text="Its largest customer is Walmart. [Q2-F1]", sub_question_ids=["Q2"]
+    ),
+    Section(
+        title="Risks", text="Customer concentration is a risk. [Q3-F1]", sub_question_ids=["Q3"]
+    ),
+]
+
+
+def claim_verdict(claim_id, section, text, finding_id, verdict, **extra) -> ClaimVerdict:
+    return ClaimVerdict(
+        claim_id=claim_id,
+        section=section,
+        text=text,
+        finding_id=finding_id,
+        verdict=verdict,
+        quote="quote" if verdict == "supported" else "",
+        reason=extra.pop("reason", "The passage does not state this."),
+        **extra,
+    )
+
+
+VERDICTS = [
+    claim_verdict("C1", "Products", "Symbotic sells robots.", "Q1-F1", "supported"),
+    claim_verdict(
+        "C2", "Products", "Symbotic also sells software.", "Q1-F2", "partially_supported"
+    ),
+    claim_verdict("C3", "Customers", "Its largest customer is Walmart.", "Q2-F1", "supported"),
+    claim_verdict(
+        "C4",
+        "Risks",
+        "Customer concentration is a risk.",
+        "Q3-F1",
+        "unsupported",
+        reason="checker failed",
+        unverified=True,
+    ),
+]
+
+
+def revise_state(verdicts=VERDICTS, loop_stop_reason="") -> dict:
+    return {
+        **writer_state(),
+        "draft": DRAFT,
+        "claim_verdicts": verdicts,
+        "revise_count": 1,
+        "loop_stop_reason": loop_stop_reason,
+    }
+
+
+async def test_only_sections_with_claims_to_fix_are_revised(make_gateway):
+    writer_model = ScriptedModel(
+        scripted_replies=[
+            section_reply("Symbotic sells robots. [Q1-F1] It sells software. [Q1-F2]")
+        ]
+    )
+
+    writer_update = await writer_node(
+        revise_state(), gateway=make_gateway(writer_model=writer_model)
+    )
+
+    # One P-05 call: Products. Customers passed; Risks failed only because the
+    # checker failed, which a revision cannot fix (D-80).
+    assert len(writer_model.received_conversations) == 1
+    draft = writer_update["draft"]
+    assert draft[0].text == "Symbotic sells robots. [Q1-F1] It sells software. [Q1-F2]"
+    assert draft[1] == DRAFT[1]
+    assert draft[2] == DRAFT[2]
+    # A revision cannot rename a section or change what it answers.
+    assert (draft[0].title, draft[0].sub_question_ids) == ("Products", ["Q1"])
+
+
+async def test_p05_gets_the_failed_claims_with_reasons_and_the_sections_findings_only(make_gateway):
+    writer_model = ScriptedModel(scripted_replies=[section_reply("Symbotic sells robots. [Q1-F1]")])
+
+    await writer_node(revise_state(), gateway=make_gateway(writer_model=writer_model))
+
+    system_message, human_message = writer_model.received_conversations[0]
+    assert system_message.content == REVISE_SYSTEM
+    prompt = human_message.content
+    assert "Section title: Products" in prompt
+    assert DRAFT[0].text in prompt
+    assert (
+        "C2 (partially_supported): Symbotic also sells software. "
+        "Reason: The passage does not state this."
+    ) in prompt
+    # Passed claims are not listed; only Q1's findings are shown (FR-WRT-03).
+    assert "C1 (" not in prompt
+    assert 'id="Q1-F1"' in prompt and 'id="Q1-F2"' in prompt
+    assert "Q2-F1" not in prompt and "Q3-F1" not in prompt
+
+
+async def test_a_revision_citing_another_sections_finding_loses_that_marker(make_gateway):
+    writer_model = ScriptedModel(
+        scripted_replies=[
+            section_reply("Symbotic sells robots. [Q1-F1] It sells software. [Q2-F1]")
+        ]
+    )
+
+    writer_update = await writer_node(
+        revise_state(), gateway=make_gateway(writer_model=writer_model)
+    )
+
+    assert writer_update["draft"][0].text == "Symbotic sells robots. [Q1-F1] It sells software."
+
+
+async def test_a_changed_sentence_that_did_not_fail_is_logged(make_gateway, caplog):
+    writer_model = ScriptedModel(
+        scripted_replies=[
+            section_reply("Symbotic builds robots. [Q1-F1] It sells software. [Q1-F2]")
+        ]
+    )
+
+    await writer_node(revise_state(), gateway=make_gateway(writer_model=writer_model))
+
+    assert "changed 1 sentences of 'Products' that did not fail" in caplog.text
+
+
+async def test_once_the_loop_has_ended_the_writer_does_not_revise(make_gateway):
+    # After the loop ends, nothing should send the run back; if something did,
+    # the writer must not treat labelled claims as work to do. It writes as normal.
+    writer_model = ScriptedModel(
+        scripted_replies=[
+            THREE_SECTION_OUTLINE,
+            section_reply("Robots. [Q1-F1]"),
+            section_reply("A retailer. [Q2-F1]"),
+            section_reply("Concentration. [Q3-F1]"),
+        ]
+    )
+
+    await writer_node(
+        revise_state(loop_stop_reason="cap_reached"),
+        gateway=make_gateway(writer_model=writer_model),
+    )
+
+    first_system_message = writer_model.received_conversations[0][0].content
+    assert first_system_message != REVISE_SYSTEM
