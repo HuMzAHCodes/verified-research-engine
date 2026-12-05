@@ -124,6 +124,65 @@ class SectionDraft(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# P-07 Split a section into claims (critic node, decision tier), v2
+#
+# CONCEPT: capped-revise-loop, decision 1 (D-77). Code cuts the section into
+# numbered cited units and gives the model only their text; the model names
+# the unit each claim came from, and code turns that number into the unit's
+# finding ids. There is no finding-id field on purpose: a model that cannot
+# write an id cannot miscopy one (rule G-5). Code also checks that every
+# number is one of the units given.
+# ---------------------------------------------------------------------------
+
+
+class Claim(BaseModel):
+    """One factual claim, copied from one unit of the text."""
+
+    # Text before the number, so the model copies the claim first and then
+    # says where it came from.
+    text: str = Field(
+        description=(
+            "One fact, in the text's own words, readable on its own: words such as "
+            "it or the company replaced with what they refer to."
+        )
+    )
+    unit_number: int = Field(ge=1, description="The number of the unit the claim comes from.")
+
+
+class ClaimList(BaseModel):
+    """Every factual claim in the text, one fact each, in the order they appear."""
+
+    claims: list[Claim]
+
+
+# ---------------------------------------------------------------------------
+# P-09 Find conflicts (critic node, decision tier), round 0 only (D-85)
+#
+# The finding ids are given in the prompt, as Self-RAG's chunk labels are,
+# and the model only copies them; code keeps a conflict only if it names one
+# document finding and one web finding from that prompt (PROMPTS.md, P-09).
+# ---------------------------------------------------------------------------
+
+
+class ConflictItem(BaseModel):
+    """One disagreement between a document finding and a web finding."""
+
+    document_finding_id: str = Field(
+        description="The id of the document finding, exactly as given, for example Q2-D1."
+    )
+    web_finding_id: str = Field(
+        description="The id of the web finding, exactly as given, for example Q2-F3."
+    )
+    note: str = Field(description="One sentence stating what the two sources disagree about.")
+
+
+class ConflictList(BaseModel):
+    """Every conflict between the document findings and the web findings. Empty if none."""
+
+    conflicts: list[ConflictItem] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
 # P-10 to P-15: the Self-RAG subgraph (decision tier, D-51)
 #
 # CONCEPT: self-rag. One schema per call. As above, docstrings and Field
