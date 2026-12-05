@@ -96,10 +96,16 @@ class ModelCallBudget:
     branch, and they all see this same object, so the count covers the whole
     run. Every request counts, retries included, because the provider counts
     them all.
+
+    CONCEPT: capped-revise-loop, decision 3 (D-79). The ceiling is the limit
+    the run started with, VRE_MAX_MODEL_CALLS_PER_RUN. The planner lowers the
+    limit to its plan (D-58); the critic then raises it step by step, never
+    above the ceiling, so the ceiling is kept here once the limit has moved.
     """
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
+        self.ceiling = limit
         self.requests_sent = 0
 
     def spend(self, prompt_id: str) -> None:
@@ -107,8 +113,9 @@ class ModelCallBudget:
         if self.requests_sent >= self.limit:
             raise ModelCallBudgetExceeded(
                 f"{prompt_id}: this run has already sent {self.requests_sent} model requests, "
-                f"the most it may send ({self.limit}: sized to the run's plan, D-58, and never "
-                "above VRE_MAX_MODEL_CALLS_PER_RUN); stopping instead of sending more"
+                f"the most it may send ({self.limit}: sized to the run's plan and the critic's "
+                "steps, D-58 and D-79, and never above VRE_MAX_MODEL_CALLS_PER_RUN); stopping "
+                "instead of sending more"
             )
         self.requests_sent += 1
 
