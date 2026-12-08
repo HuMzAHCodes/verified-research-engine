@@ -18,7 +18,7 @@ Pure code: no model, no I/O.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from graph.nodes.writer import MARKER_PATTERN
 
@@ -38,6 +38,10 @@ class CitedUnit:
     number: int  # from 1, within its section; the number P-07 gives back
     text: str  # the text with its marker removed
     finding_ids: tuple[str, ...]  # one id, or two when the marker cites two (D-78)
+    # Where the unit ends in the section text: after its marker and any
+    # punctuation after it. The brief puts a claim's "unverified" label here
+    # (D-86). Not compared: two units are the same unit whatever the offset.
+    end: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,7 @@ def cut_into_units(section_text: str) -> CutSection:
     """
     unit_texts: list[str] = []
     unit_finding_ids: list[tuple[str, ...]] = []
+    unit_ends: list[int] = []
     position = 0
     for marker_match in MARKER_PATTERN.finditer(section_text):
         unit_text = section_text[position : marker_match.start()]
@@ -84,16 +89,18 @@ def cut_into_units(section_text: str) -> CutSection:
         if HAS_WORDS.search(unit_text):
             unit_texts.append(unit_text.strip() + trailing_punctuation)
             unit_finding_ids.append(finding_ids)
+            unit_ends.append(position)
         elif unit_texts:
             # A second marker straight after the first: same unit, and the
             # punctuation after it still ends that unit's sentence.
             unit_texts[-1] += trailing_punctuation
             unit_finding_ids[-1] = tuple(dict.fromkeys(unit_finding_ids[-1] + finding_ids))
+            unit_ends[-1] = position
 
     units = [
-        CitedUnit(number=unit_number, text=unit_text, finding_ids=finding_ids)
-        for unit_number, (unit_text, finding_ids) in enumerate(
-            zip(unit_texts, unit_finding_ids, strict=True), start=1
+        CitedUnit(number=unit_number, text=unit_text, finding_ids=finding_ids, end=unit_end)
+        for unit_number, (unit_text, finding_ids, unit_end) in enumerate(
+            zip(unit_texts, unit_finding_ids, unit_ends, strict=True), start=1
         )
     ]
     return CutSection(units=units, uncited_sentences=uncited_sentences_in(section_text[position:]))
