@@ -24,12 +24,15 @@ Run from the project root:
     uv run python scripts/make_review_pack.py
 
 What goes in: only files git tracks, under graph/, app/, mcp_servers/,
-tests/, scripts/, and .github/, plus settings.py, pyproject.toml, README.md,
-and .env.example. What never goes in: .env, data/, notebooks, the lock file,
-and the private design documents (they are not in this repository). Before
-anything is written, every packed text is checked for the real key values in
-this environment and for key-shaped strings, with the same rules as
-tests/unit/test_no_secrets.py; the script stops if it finds one.
+shared/, evals/, tests/, scripts/, and .github/, plus settings.py,
+pyproject.toml, README.md, and .env.example. shared/ and evals/ joined at the
+Phase 5 close: the checker server and the graph both import shared/, and the
+checker's tests read the labelled set in evals/. What never goes in: .env,
+data/, notebooks, the lock file, and the private design documents (they are
+not in this repository). Before anything is written, every packed text is
+checked for the real key values in this environment and for key-shaped
+strings, with the same rules as tests/unit/test_no_secrets.py; the script
+stops if it finds one.
 
 The coverage numbers come from running the scripted tests (`-m "not live"`)
 with coverage, here, so the pack always describes the code it contains.
@@ -53,13 +56,26 @@ from tests.unit.test_no_secrets import KEY_SHAPES, real_key_values  # noqa: E402
 
 PACK_FOLDER = PROJECT_ROOT / "review_pack"
 COVERAGE_JSON_PATH = PACK_FOLDER / "coverage.json"
-INCLUDED_FOLDERS = ("graph/", "app/", "mcp_servers/", "tests/", "scripts/", ".github/")
+INCLUDED_FOLDERS = (
+    "graph/",
+    "app/",
+    "mcp_servers/",
+    "shared/",
+    "evals/",
+    "tests/",
+    "scripts/",
+    ".github/",
+)
 INCLUDED_FILES = frozenset({"settings.py", "pyproject.toml", "README.md", ".env.example"})
 # Never packed, even if one day tracked by mistake.
 EXCLUDED_NAMES = frozenset({".env"})
 NON_PYTHON_SUMMARIES = {
     ".env.example": "Every setting the project reads; secrets are left empty.",
     ".github/workflows/ci.yml": "CI: ruff and the scripted tests on every push, placeholder keys.",
+    "evals/checker_set.jsonl": (
+        "The checker set: 26 labelled claims, each with the passage it cites and the verdict "
+        "it should get (P-08)."
+    ),
     "README.md": "What the project does, how to set it up and run it.",
     "pyproject.toml": "Dependencies, and the settings of pytest, ruff, and coverage.",
     "scripts/start_mcp_servers.ps1": "Starts the local MCP servers on Windows and waits for them.",
@@ -130,6 +146,32 @@ REVIEW_AREAS = (
             "tests/live/test_self_rag_live.py",
         ),
     ),
+    # Phase 5: the citation checker, the critic loop, and the code both sides share.
+    ReviewArea(
+        "verification",
+        "verification: citation-checker-mcp, shared/, the critic, the claim checks, the router",
+        (
+            "mcp_servers/citation_checker_mcp/*",
+            "shared/*",
+            "evals/*",
+            "graph/citation_checker_client.py",
+            "graph/cited_units.py",
+            "graph/claim_checks.py",
+            "graph/nodes/critic.py",
+            "graph/prompts/critic.py",
+            "graph/routing.py",
+            "tests/unit/test_citation_checker*.py",
+            "tests/unit/test_checker_*.py",
+            "tests/unit/test_claim_check*.py",
+            "tests/unit/test_cited_units.py",
+            "tests/unit/test_critic_*.py",
+            "tests/unit/test_routing.py",
+            "tests/unit/test_shared.py",
+            "tests/unit/test_vendor_errors.py",
+            "tests/live/test_citation_checker_live.py",
+            "tests/live/test_checker_*.py",
+        ),
+    ),
     ReviewArea(
         "graph",
         "the research graph: planner, writer, supervisor, state, run budget, the brief",
@@ -145,6 +187,7 @@ REVIEW_AREAS = (
             "graph/prompts/writer.py",
             "tests/unit/test_graph.py",
             "tests/unit/test_graph_documents.py",
+            "tests/unit/test_graph_loop.py",
             "tests/unit/test_planner.py",
             "tests/unit/test_writer.py",
             "tests/unit/test_report.py",
@@ -160,7 +203,13 @@ REVIEW_AREAS = (
         ("*",),
     ),
 )
-CODE_LANGUAGES = {".py": "python", ".ps1": "powershell", ".toml": "toml", ".yml": "yaml"}
+CODE_LANGUAGES = {
+    ".py": "python",
+    ".ps1": "powershell",
+    ".toml": "toml",
+    ".yml": "yaml",
+    ".jsonl": "json",
+}
 
 REVIEW_PROMPT = """You are a senior test engineer reviewing a Python project's test suite. Your job
 is to find what the tests miss, not to praise them. The code and every test are
