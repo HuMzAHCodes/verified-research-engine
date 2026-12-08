@@ -14,6 +14,9 @@ serves a run's checks:
     async with CitationCheckerClient.connect(settings.vre_citation_checker_mcp_url) as checker:
         claim_check = await checker.check_claim(claim, source_text)
 
+From Phase 5 the run's caller opens it and passes it to build_graph as
+checker, for the critic (graph/supervisor.py, D-90).
+
 Failures come as one exception family, ClaimCheckError, in three kinds:
 
 - ClaimCheckError itself: the server answered with a reason, and this check
