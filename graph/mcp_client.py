@@ -14,6 +14,9 @@ research run; whoever runs the graph opens it with `async with` (decision 4):
 
     async with McpToolbox.connect(settings.vre_search_mcp_url) as toolbox:
         graph = build_graph(gateway, toolbox)
+
+From Phase 5 the caller also opens citation-checker-mcp and passes its client
+as checker, so the draft goes through the critic loop (graph/supervisor.py).
 """
 
 from collections.abc import AsyncIterator
