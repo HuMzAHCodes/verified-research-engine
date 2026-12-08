@@ -129,6 +129,8 @@ async def test_round_zero_numbers_claims_in_draft_order_with_ids_from_the_units(
         ("C3", "Customers", None, "unsupported"),
         ("C4", "Risks", "Q2-F1", "supported"),
     ]
+    # Each claim keeps the unit it came from, for its label in the brief (D-86).
+    assert [v.unit_number for v in verdicts] == [1, 2, None, 1]
     # TC-VER-04: the uncited sentence failed without reaching the checker.
     assert (verdicts[2].text, verdicts[2].reason) == ("The outlook is bright.", NO_CITATION_REASON)
     assert len(checker.sent) == 3
