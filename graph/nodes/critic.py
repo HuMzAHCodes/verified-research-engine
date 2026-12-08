@@ -353,7 +353,16 @@ async def critic_node(
         for split_claim in split_claims
     ]
 
-    fit_budget_to_critic_step(critic_check_requests(len(claims_to_check)), "the claim checks")
+    # P-09 runs alongside the checks (D-85), so this step's worst case holds
+    # both: one request per check, and every P-09 call with its schema retry.
+    # Sizing it for the checks alone left P-09's requests no room.
+    fit_budget_to_critic_step(
+        critic_check_requests(len(claims_to_check))
+        + critic_round_zero_requests(
+            sections_with_units=0, conflict_questions=len(eligible_questions)
+        ),
+        "the claim checks and P-09",
+    )
     async with asyncio.TaskGroup() as task_group:
         checks_task = task_group.create_task(
             check_claims(
