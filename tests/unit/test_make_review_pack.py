@@ -35,6 +35,8 @@ def test_only_public_code_and_tests_go_in_the_pack():
         "graph/llm.py",
         "app/ingestion.py",
         "mcp_servers/search_mcp/url_safety.py",
+        "shared/claim_check.py",
+        "evals/checker_set.jsonl",
         "tests/conftest.py",
         "scripts/start_mcp_servers.ps1",
         ".github/workflows/ci.yml",
@@ -66,6 +68,8 @@ def test_only_public_code_and_tests_go_in_the_pack():
         "graph/llm.py",
         "app/ingestion.py",
         "mcp_servers/search_mcp/url_safety.py",
+        "shared/claim_check.py",
+        "evals/checker_set.jsonl",
         "tests/conftest.py",
         "scripts/start_mcp_servers.ps1",
         ".github/workflows/ci.yml",
@@ -245,6 +249,7 @@ def test_every_packed_file_that_is_not_python_has_a_summary():
     # A file packed without a summary leaves a blank in the file map.
     for path in INCLUDED_FILES - {"settings.py"}:
         assert module_summary(path, "")
+    assert module_summary("evals/checker_set.jsonl", "")
     assert module_summary("graph/a.py", '"""Line one.\n\nMore."""') == "Line one."
     assert module_summary("graph/broken.py", "def (") == ""
 
@@ -264,6 +269,17 @@ def test_code_goes_to_the_same_part_as_its_tests():
     assert area_of("app/ingestion.py") == "documents"
     assert area_of("graph/run_budget.py") == "graph"
     assert area_of("tests/unit/test_graph_documents.py") == "graph"
+    # Phase 5: the checker, shared/, and the critic loop review together.
+    assert area_of("mcp_servers/citation_checker_mcp/checking.py") == "verification"
+    assert area_of("shared/claim_check.py") == "verification"
+    assert area_of("evals/checker_set.jsonl") == "verification"
+    assert area_of("graph/nodes/critic.py") == "verification"
+    assert area_of("graph/claim_checks.py") == "verification"
+    assert area_of("graph/routing.py") == "verification"
+    assert area_of("tests/unit/test_critic_node.py") == "verification"
+    assert area_of("tests/unit/test_claim_checks.py") == "verification"
+    assert area_of("tests/live/test_checker_batch_live.py") == "verification"
+    assert area_of("tests/unit/test_graph_loop.py") == "graph"
     # Anything no area names goes to the last one.
     assert area_of("graph/llm.py") == "core"
     assert area_of("graph/a_new_module.py") == "core"
