@@ -232,6 +232,7 @@ def verdict_for_claim(split_claim: SplitClaim, outcome: CheckOutcome) -> ClaimVe
         section=split_claim.section_title,
         text=split_claim.text,
         finding_id=first_id,
+        unit_number=split_claim.unit.number,
         verdict=outcome.verdict,
         quote=outcome.quote,
         reason=reason,
