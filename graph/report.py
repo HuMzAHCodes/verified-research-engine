@@ -14,10 +14,29 @@ exactly one line. Pages are listed in the order the brief first cites them.
 A page's title and address come from the page, so they cannot add Markdown of
 their own: the title's Markdown characters are escaped, and the address cannot
 end its <...> early (outside test review at the Phase 4 close, F-19 and F-24).
+
+CONCEPT: capped-revise-loop, decision 10 (D-86). Once the critic has run, the
+brief carries what it found, built here from state with no model call:
+
+- a claim still failing gets **[unverified: C7]** right after its cited unit
+  (found by the unit number the critic recorded) or, for an uncited sentence,
+  right after that sentence, which is kept word for word;
+- a "Conflicting evidence" section after the sections: each conflict as
+  P-09's note with both citations, or a sentence saying there are none
+  (FR-VER-08, AC-3);
+- the "Verification summary" last, after Sources, so the brief ends with it
+  (FR-VER-09): the counts, the revision rounds, why the loop ended, and one
+  line per unverified claim with its reason.
+
+Without the critic's results (the earlier phases' notebooks) the brief is
+exactly what it was.
 """
 
+from graph.cited_units import cut_into_units
+from graph.claim_checks import CHECKER_FAILED_REASON
+from graph.nodes.critic import NO_CITATION_REASON
 from graph.nodes.writer import MARKER_PATTERN
-from graph.state import Finding, Section
+from graph.state import ClaimVerdict, Conflict, Finding, LoopStopReason, Section
 
 SENTENCE_END = (".", "?", "!")
 # Characters that would start Markdown inside a title: links, emphasis, code,
@@ -25,15 +44,27 @@ SENTENCE_END = (".", "?", "!")
 MARKDOWN_CHARACTERS = "\\`*_[]<>|~"
 # Characters that would end an autolink (<...>) early or break it.
 AUTOLINK_BREAKERS = {"<": "%3C", ">": "%3E", " ": "%20"}
+NO_CONFLICTS_SENTENCE = "No conflicts were found between the documents and the web sources."
+# Why the loop ended, as the summary says it (D-79, D-83).
+LOOP_END_PHRASES: dict[str, str] = {
+    "all_supported": "the loop ended with nothing left that a revision could fix",
+    "cap_reached": "the loop ended at its cap of revisions",
+    "no_progress": "stopped early: a revision round fixed nothing",
+    "budget": "stopped early: the next round did not fit the run's budget",
+    "": "the loop had not ended",
+}
 
 
-def cited_ids_in_order(draft: list[Section]) -> list[str]:
-    """Every finding id cited in the draft, once each, in the order first cited."""
+def cited_ids_in_order(draft: list[Section], conflicts: list[Conflict] = ()) -> list[str]:
+    """Every finding id cited in the draft, then in the conflicts, once each, in order."""
     cited_ids: dict[str, None] = {}
     for section in draft:
         for marker_match in MARKER_PATTERN.finditer(section.text):
             for cited_id in marker_match.group(1).split(","):
                 cited_ids.setdefault(cited_id.strip())
+    for conflict in conflicts:
+        cited_ids.setdefault(conflict.document_finding_id)
+        cited_ids.setdefault(conflict.web_finding_id)
     return list(cited_ids)
 
 
@@ -73,18 +104,137 @@ def source_lines(cited_findings: list[Finding]) -> list[str]:
     ]
 
 
-def render_brief(topic: str, draft: list[Section], findings: list[Finding]) -> str:
-    """The brief as Markdown: a title, one heading per section, then sources."""
+def unverified_label(claim_ids: list[str]) -> str:
+    """The inline label for one or more claims still failing at the same place."""
+    return f" **[unverified: {', '.join(claim_ids)}]**"
+
+
+def labelled_section_text(section: Section, claim_verdicts: list[ClaimVerdict]) -> str:
+    """The section's text with each unverified claim labelled where it stands (D-86).
+
+    A cited claim is labelled after its unit, cut exactly as the critic cut
+    it: the text has not changed since the loop ended. An uncited sentence is
+    labelled after its own words. A claim whose place cannot be found (it
+    should not happen) is still listed in the verification summary.
+    """
+    unverified_here = [
+        verdict
+        for verdict in claim_verdicts
+        if verdict.section == section.title and verdict.unverified
+    ]
+    if not unverified_here:
+        return section.text
+    cut_section = cut_into_units(section.text)
+    units_by_number = {unit.number: unit for unit in cut_section.units}
+    uncited_search_start = cut_section.units[-1].end if cut_section.units else 0
+    claim_ids_by_position: dict[int, list[str]] = {}
+    for verdict in unverified_here:
+        position = None
+        if verdict.unit_number in units_by_number:
+            position = units_by_number[verdict.unit_number].end
+        elif verdict.finding_id is None:
+            found_at = section.text.find(verdict.text, uncited_search_start)
+            if found_at != -1:
+                position = found_at + len(verdict.text)
+        if position is not None:
+            claim_ids_by_position.setdefault(position, []).append(verdict.claim_id)
+
+    labelled_text = section.text
+    # From the end backwards, so each insertion leaves the earlier positions valid.
+    for position in sorted(claim_ids_by_position, reverse=True):
+        labelled_text = (
+            labelled_text[:position]
+            + unverified_label(claim_ids_by_position[position])
+            + labelled_text[position:]
+        )
+    return labelled_text
+
+
+def conflict_lines(conflicts: list[Conflict]) -> list[str]:
+    """One line per conflict: P-09's note, escaped, with both citations (FR-VER-08)."""
+    if not conflicts:
+        return [NO_CONFLICTS_SENTENCE]
+    return [
+        f"- {escape_markdown(' '.join(conflict.note.split()))} "
+        f"[{conflict.document_finding_id}] against [{conflict.web_finding_id}]"
+        for conflict in conflicts
+    ]
+
+
+def verification_summary_lines(
+    claim_verdicts: list[ClaimVerdict], revise_count: int, loop_stop_reason: LoopStopReason
+) -> list[str]:
+    """The counts, the rounds, why the loop ended, and each unverified claim (FR-VER-09)."""
+    unverified = [verdict for verdict in claim_verdicts if verdict.unverified]
+    supported_count = sum(verdict.passed for verdict in claim_verdicts)
+    without_citation = sum(verdict.reason == NO_CITATION_REASON for verdict in unverified)
+    checker_failed = sum(verdict.reason == CHECKER_FAILED_REASON for verdict in unverified)
+    still_failing = len(unverified) - without_citation - checker_failed
+
+    counts = (
+        f"{len(claim_verdicts)} claims, {supported_count} supported, {len(unverified)} unverified"
+    )
+    if unverified:
+        kinds = [
+            f"{count} {description}"
+            for count, description in (
+                (still_failing, "still failing when the loop ended"),
+                (without_citation, "without a citation"),
+                (checker_failed, "checker failed"),
+            )
+            if count
+        ]
+        counts += f": {', '.join(kinds)}"
+    rounds = "1 revision round" if revise_count == 1 else f"{revise_count} revision rounds"
+    summary_lines = [
+        f"{counts}.",
+        "",
+        f"{rounds}; {LOOP_END_PHRASES.get(loop_stop_reason, loop_stop_reason)}.",
+    ]
+    if unverified:
+        summary_lines.append("")
+        summary_lines += [
+            f"- **{verdict.claim_id}** ({verdict.verdict}): "
+            f"{escape_markdown(' '.join(verdict.text.split()))} "
+            f"Reason: {escape_markdown(' '.join(verdict.reason.split()))}"
+            for verdict in unverified
+        ]
+    return summary_lines
+
+
+def render_brief(
+    topic: str,
+    draft: list[Section],
+    findings: list[Finding],
+    *,
+    claim_verdicts: list[ClaimVerdict] | None = None,
+    conflicts: list[Conflict] | None = None,
+    revise_count: int = 0,
+    loop_stop_reason: LoopStopReason = "",
+) -> str:
+    """The brief as Markdown: title, sections, then, once the critic has run,
+    conflicting evidence; then sources; then the verification summary last."""
+    verified = claim_verdicts is not None
     brief_lines = [f"# {topic}", ""]
     for section in draft:
-        brief_lines += [f"## {section.title}", "", section.text.strip(), ""]
+        section_text = labelled_section_text(section, claim_verdicts) if verified else section.text
+        brief_lines += [f"## {section.title}", "", section_text.strip(), ""]
+    if verified:
+        brief_lines += ["## Conflicting evidence", "", *conflict_lines(conflicts or []), ""]
 
     findings_by_id = {finding.id: finding for finding in findings}
     cited_findings = [
         findings_by_id[cited_id]
-        for cited_id in cited_ids_in_order(draft)
+        for cited_id in cited_ids_in_order(draft, conflicts or [])
         if cited_id in findings_by_id
     ]
     if cited_findings:
         brief_lines += ["## Sources", "", *source_lines(cited_findings), ""]
+    if verified:
+        brief_lines += [
+            "## Verification summary",
+            "",
+            *verification_summary_lines(claim_verdicts, revise_count, loop_stop_reason),
+            "",
+        ]
     return "\n".join(brief_lines)
