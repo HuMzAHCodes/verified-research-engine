@@ -372,3 +372,24 @@ async def test_p09_keeps_only_conflicts_between_a_document_and_a_web_finding(mak
     # Only Q1 has both kinds of finding, so P-09 ran once.
     p09_prompts = [c[-1].content for c in decision_model.received_conversations[1:]]
     assert len(p09_prompts) == 1 and p09_prompts[0].startswith("Question: Who are")
+
+
+async def test_p09_alongside_the_checks_fits_the_budget_of_that_step(make_gateway):
+    # Found in the Phase 5 live run: the checks' step was sized for the checks
+    # alone, so P-09's requests, made at the same time, used up its room and
+    # the run stopped. The step now holds both (D-79, D-85).
+    budget = ModelCallBudget(limit=200)
+    budget.limit = 10  # lowered to a plan; the ceiling stays 200
+
+    update, _ = await run_critic(
+        make_gateway,
+        round_zero_state(RISKS),
+        [claims_reply(("Losses continued.", 1)), NO_CONFLICTS],
+        FakeChecker(SUPPORTED),
+        budget=budget,
+    )
+
+    # P-07 (1), P-09 (1), and one check (1): all sent, none refused.
+    assert budget.requests_sent == 3
+    assert update["loop_stop_reason"] == "all_supported"
+    assert update["conflicts"] == []
