@@ -91,6 +91,9 @@ class ClaimVerdict(BaseModel):
     section: str
     text: str
     finding_id: str | None = None
+    # The cited unit the claim was split from, so the brief can label it in
+    # place (D-86); None for an uncited sentence, which is labelled by its text.
+    unit_number: int | None = None
     verdict: Verdict
     quote: str = ""
     reason: str = ""
