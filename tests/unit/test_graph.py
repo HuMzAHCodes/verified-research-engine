@@ -302,7 +302,7 @@ def test_research_run_config_names_tags_and_identifies_the_run():
 
     assert run_config["run_name"] == "research-run"
     assert run_config["run_id"] == run_id
-    assert run_config["tags"] == [PHASE_TAG] == ["phase-4"]
+    assert run_config["tags"] == [PHASE_TAG] == ["phase-5"]
     assert run_config["metadata"] == {"topic": TOPIC}
 
 
