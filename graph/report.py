@@ -32,6 +32,8 @@ Without the critic's results (the earlier phases' notebooks) the brief is
 exactly what it was.
 """
 
+import re
+
 from graph.cited_units import cut_into_units
 from graph.claim_checks import CHECKER_FAILED_REASON
 from graph.nodes.critic import NO_CITATION_REASON
@@ -214,6 +216,21 @@ def section_heading(title: str) -> str:
     return escape_markdown(" ".join(title.split()))
 
 
+# Line-leading ATX headings and Markdown links/images inside a drafted section body (F-12).
+SECTION_HEADING_LINE_PATTERN = re.compile(r"(?m)^([ \t]*)(#+)")
+SECTION_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
+SECTION_LINK_PATTERN = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+
+
+def sanitise_section_text(text: str) -> str:
+    """Keep section prose and [Q1-F1] markers, stripping injected headings and links (F-12)."""
+    cleaned = SECTION_IMAGE_PATTERN.sub(r"\1", text)
+    cleaned = SECTION_LINK_PATTERN.sub(r"[\1]", cleaned)
+    return SECTION_HEADING_LINE_PATTERN.sub(
+        lambda match: f"{match.group(1)}\\{match.group(2)}", cleaned
+    )
+
+
 def render_brief(
     topic: str,
     draft: list[Section],
@@ -230,6 +247,7 @@ def render_brief(
     brief_lines = [f"# {topic}", ""]
     for section in draft:
         section_text = labelled_section_text(section, claim_verdicts) if verified else section.text
+        section_text = sanitise_section_text(section_text)
         brief_lines += [f"## {section_heading(section.title)}", "", section_text.strip(), ""]
     if verified:
         brief_lines += ["## Conflicting evidence", "", *conflict_lines(conflicts or []), ""]
