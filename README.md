@@ -2,7 +2,7 @@
 
 Verified Research Engine (VRE) writes sourced research briefs. You give it a topic, and optionally your own PDF documents; it splits the topic into questions, answers each one from public web pages, your documents, or both, and writes a brief in which every factual sentence cites a passage copied word for word from the page it came from.
 
-> **Status: in development. Phase 5 of 12 is complete.** Every claim in a brief is now checked against its cited passage by `citation-checker-mcp`, failed claims go through a capped revision loop (`critic` -> `writer`), document/web conflicts are reported, and claims still failing at the cap stay visibly labelled unverified. Human approval and the API arrive in later phases (see [Roadmap](#roadmap)).
+> **Status: in development. Phase 6 of 12 is complete.** Every claim is checked against its cited passage by `citation-checker-mcp`, every superstep is checkpointed in SQLite (`data/checkpoints.db` via `AsyncSqliteSaver`), and no brief becomes `final_report` until a human reviewer approves it (`human_approval` -> `finalize`, or rejects with feedback into `P-06` and re-verification). The REST API, background jobs, and observability arrive in later phases (see [Roadmap](#roadmap)).
 
 When finished, VRE will differ from a general AI report writer in three ways:
 
@@ -16,15 +16,16 @@ The same topic, at the end of each phase, so the two can be compared:
 
 | Brief | What it shows |
 | --- | --- |
+| [Phase 6: verified, human-approved brief on Symbotic](notebooks/phase_06_brief.md) | Paused at `human_approval` in `data/checkpoints.db`, reopened checkpointer & rejected with feedback (`P-06` updated all 5 sections -> critic verified 37/44 claims across 2 rounds, `no_progress`), reopened again & approved -> `finalize`; 298 requests (`0` schema retries) |
 | [Phase 5: verified brief on Symbotic, with its annual report](notebooks/phase_05_brief.md) | Every claim checked against its cited passage by `citation-checker-mcp`: 28 -> 24 claims (21/28 -> 24/24 supported after 1 revision round, `all_supported`), 83 of 83 allowed requests, 410.0 s |
 | [Phase 4: due diligence on Symbotic, with its annual report](notebooks/phase_04_brief.md) | Three sub-questions answered from the annual report, two from the web, one from both: 9 web and 7 document findings, the document ones cited by page; 35 model requests of a budget of 118 sized to the plan; 42.5 s |
 | [Phase 3: due diligence on Symbotic](notebooks/phase_03_brief.md) | The six sub-questions researched at the same time; 14 findings, 0 sub-questions without evidence. Four runs of this topic took 43.7 to 84.6 s, against 99.4 s in Phase 2 |
 | [Phase 2: the same topic](notebooks/phase_02_brief.md) | Passages chosen from pages the system read, each checked to be on its page; sub-questions researched one after another |
 | [Phase 1: the same topic](notebooks/phase_01_brief.md) | Passages were the snippets a search engine returned, some only loosely related to the question |
 
-Each brief's header lists the prompt versions, the models, and the run numbers that produced it. [`notebooks/phase_05.ipynb`](notebooks/phase_05.ipynb) runs the full verify-and-revise loop on the annual report, times each node and critic round, compares Phases 1 to 5, and ends with the **phase record** and outside test review.
+Each brief's header lists the prompt versions, the models, and the run numbers that produced it. [`notebooks/phase_06.ipynb`](notebooks/phase_06.ipynb) runs the full approval-gated and SQLite-checkpointed graph across three `open_checkpointer()` sessions on the annual report and compares Phases 1 to 6.
 
-## How it works (Phase 5)
+## How it works (Phase 6)
 
 **Once per document (ingestion):**
 
@@ -70,6 +71,14 @@ critic               cuts sections at markers into cited units (uncited sentence
   |                  (quote verified in code), checks web/document conflicts (P-09) in round 0;
   |                  sends failed sections back to writer (P-05 v2) up to 3 rounds, or stops
   |                  on all_supported / no_progress / budget; labels remaining failures unverified
+  v
+human_approval       pauses via interrupt() with draft, verdicts, and conflicts saved in
+  |                  data/checkpoints.db (AsyncSqliteSaver); survives process restarts;
+  |                  rejection resets revise_count and routes feedback through writer (P-06 v1)
+  |                  into a fresh critic pass
+  v
+finalize             on approval, renders the final Markdown brief into final_report
+  |
   v
 brief                Markdown; conflicting evidence, cited sources (web by address, docs by page),
                      and the verification summary last
@@ -194,15 +203,16 @@ graph/
   extraction.py          P-02 and the word-for-word checks
   document_store.py      FAISS indexes and chunks, one folder per document
   retrieval.py           keyword and meaning search, merged by rank
-  routing.py             route_after_critic: back to writer or on
-  run_budget.py          a run's request budget, sized to its plan
+  routing.py             route_after_critic and route_after_approval
+  checkpointer.py        open_checkpointer: AsyncSqliteSaver in WAL mode with model allowlist
+  run_budget.py          a run's request budget, sized to its plan and post-plan steps
   schemas.py             what each model call must return
   state.py               what a run keeps between steps
   supervisor.py          builds the graph
   report.py              renders a brief as Markdown
   self_rag/              the Self-RAG subgraph: its state, nodes, and wiring
   prompts/               prompt text, one module per prompt group, each with a version
-  nodes/                 planner, web researcher, document researcher, writer, critic
+  nodes/                 planner, web researcher, document researcher, writer, critic, human_approval, finalize
 shared/                  rules the graph and the servers both use: the copy check, vendor errors, ClaimCheck
 mcp_servers/
   search_mcp/            web_search and fetch_page; its own settings; the address check
@@ -219,6 +229,8 @@ tests/
   unit/                  scripted tests: no keys, no network
   live/                  real API checks, run on request
 notebooks/
+  phase_06.ipynb         the Phase 6 live run across 3 SQLite checkpoint sessions (pause, reject/P-06, approve)
+  phase_06_brief.md      the Phase 6 human-approved brief
   phase_05.ipynb         the Phase 5 verified brief run, record, and outside test review
   phase_05_brief.md      the Phase 5 verified brief
   phase_04.ipynb         ingestion timed, one real run with the annual report, and the Phase 4 record
@@ -241,7 +253,7 @@ data/                    your uploads and the vector store; ignored by git
 | 3 | One researcher per sub-question, in parallel, with a rate limit per model and a request budget per run | Done |
 | 4 | Your own PDFs as a second source, through a Self-RAG subgraph | Done |
 | 5 | Every claim checked against its cited passage; failed claims revised | Done |
-| 6 | Human approval before release; runs survive a restart | Planned |
+| 6 | Human approval before release; runs survive a restart | Done |
 | 7 | Preferences that carry over between runs | Planned |
 | 8 | REST API (FastAPI) | Planned |
 | 9 | Background jobs and live progress | Planned |
