@@ -142,6 +142,17 @@ class Conflict(BaseModel):
     note: str
 
 
+class Approval(BaseModel):
+    """The reviewer's decision at the human approval gate (DATABASE_SCHEMA.md, D-14).
+
+    CONCEPT: interrupt-and-resume. Feedback lives once in RunState.feedback so
+    it is never duplicated here.
+    """
+
+    decision: Literal["approved", "rejected"]
+    reviewer_name: str
+
+
 class RunState(TypedDict, total=False):
     """Everything one research run holds.
 
@@ -176,6 +187,11 @@ class RunState(TypedDict, total=False):
     # claims back to the writer; capped by MAX_CLAIM_REVISIONS (FR-VER-06).
     revise_count: int
     loop_stop_reason: LoopStopReason
+    # CONCEPT: interrupt-and-resume (D-13, D-14, D-96 to D-99). Written at the
+    # approval gate and finalize; none carry a reducer, so each update replaces.
+    approval: Approval | None
+    feedback: str
+    final_report: str
 
 
 class WebResearchTask(TypedDict):
