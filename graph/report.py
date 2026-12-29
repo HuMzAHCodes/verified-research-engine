@@ -40,8 +40,8 @@ from graph.state import ClaimVerdict, Conflict, Finding, LoopStopReason, Section
 
 SENTENCE_END = (".", "?", "!")
 # Characters that would start Markdown inside a title: links, emphasis, code,
-# raw HTML, tables. Backslash first, so the escapes themselves are not escaped.
-MARKDOWN_CHARACTERS = "\\`*_[]<>|~"
+# raw HTML, tables, headings. Backslash first, so the escapes themselves are not escaped.
+MARKDOWN_CHARACTERS = "\\`*_[]<>|~#"
 # Characters that would end an autolink (<...>) early or break it.
 AUTOLINK_BREAKERS = {"<": "%3C", ">": "%3E", " ": "%20"}
 NO_CONFLICTS_SENTENCE = "No conflicts were found between the documents and the web sources."
@@ -136,6 +136,8 @@ def labelled_section_text(section: Section, claim_verdicts: list[ClaimVerdict]) 
             found_at = section.text.find(verdict.text, uncited_search_start)
             if found_at != -1:
                 position = found_at + len(verdict.text)
+                # Advance past this match so repeated uncited sentences get separate labels (F-15).
+                uncited_search_start = position
         if position is not None:
             claim_ids_by_position.setdefault(position, []).append(verdict.claim_id)
 
@@ -161,6 +163,11 @@ def conflict_lines(conflicts: list[Conflict]) -> list[str]:
     ]
 
 
+def is_checker_failure(reason: str) -> bool:
+    """True when the claim failed because the checker failed (including two-finding notes, F-6)."""
+    return reason == CHECKER_FAILED_REASON or reason.startswith(f"{CHECKER_FAILED_REASON} (")
+
+
 def verification_summary_lines(
     claim_verdicts: list[ClaimVerdict], revise_count: int, loop_stop_reason: LoopStopReason
 ) -> list[str]:
@@ -168,7 +175,7 @@ def verification_summary_lines(
     unverified = [verdict for verdict in claim_verdicts if verdict.unverified]
     supported_count = sum(verdict.passed for verdict in claim_verdicts)
     without_citation = sum(verdict.reason == NO_CITATION_REASON for verdict in unverified)
-    checker_failed = sum(verdict.reason == CHECKER_FAILED_REASON for verdict in unverified)
+    checker_failed = sum(is_checker_failure(verdict.reason) for verdict in unverified)
     still_failing = len(unverified) - without_citation - checker_failed
 
     counts = (
@@ -202,6 +209,11 @@ def verification_summary_lines(
     return summary_lines
 
 
+def section_heading(title: str) -> str:
+    """One-line Markdown-escaped section title so headings cannot inject structure (F-14)."""
+    return escape_markdown(" ".join(title.split()))
+
+
 def render_brief(
     topic: str,
     draft: list[Section],
@@ -218,7 +230,7 @@ def render_brief(
     brief_lines = [f"# {topic}", ""]
     for section in draft:
         section_text = labelled_section_text(section, claim_verdicts) if verified else section.text
-        brief_lines += [f"## {section.title}", "", section_text.strip(), ""]
+        brief_lines += [f"## {section_heading(section.title)}", "", section_text.strip(), ""]
     if verified:
         brief_lines += ["## Conflicting evidence", "", *conflict_lines(conflicts or []), ""]
 
