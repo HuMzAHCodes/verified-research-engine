@@ -20,11 +20,10 @@ character for character, gives a legal alternative to joining (two findings),
 and shows a wrong and a right passage.
 """
 
-import re
-
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from graph.mcp_client import WebPage
+from shared.text_matching import neutralise_tags
 
 PROMPT_ID = "P-02"
 VERSION = "v2"
@@ -64,13 +63,9 @@ PAGE_TEMPLATE = """<page url="{url}">
 {text}
 </page>"""
 
-# "<page" or "</page", in any letter case, wherever it appears in page text.
-PAGE_TAG_PATTERN = re.compile(r"<(/?page)", re.IGNORECASE)
-
-
 def neutralise_page_tags(page_text: str) -> str:
-    """Turn "<page" and "</page" inside a page into harmless text ("&lt;page")."""
-    return PAGE_TAG_PATTERN.sub(r"&lt;\1", page_text)
+    """Turn "<page" and "</page" (any case or spacing) inside a page into inert text."""
+    return neutralise_tags(page_text, "page")
 
 
 def page_block(page: WebPage) -> str:
