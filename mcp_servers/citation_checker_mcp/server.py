@@ -41,7 +41,12 @@ from mcp_servers.citation_checker_mcp.config import (
     CitationCheckerConfig,
     load_citation_checker_config,
 )
-from shared.claim_check import MAX_CLAIMS_PER_CHECK, CheckedClaims, ClaimCheck
+from shared.claim_check import (
+    MAX_CLAIM_CHARS,
+    MAX_CLAIMS_PER_CHECK,
+    CheckedClaims,
+    ClaimCheck,
+)
 
 SERVER_INSTRUCTIONS = (
     "Call check_claim with one factual claim and the passage it cites. It returns a "
@@ -52,7 +57,6 @@ SERVER_INSTRUCTIONS = (
 )
 # Generous bounds that keep one request's prompt small: a claim is a sentence,
 # a passage at most a few thousand characters (VRE_PASSAGE_MAX_CHARS is 1,500).
-MAX_CLAIM_CHARS = 2_000
 MAX_SOURCE_TEXT_CHARS = 20_000
 REQUEST_TIMEOUT_SECONDS = 60
 
