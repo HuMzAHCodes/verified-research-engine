@@ -131,6 +131,16 @@ def current_call_budget() -> ModelCallBudget | None:
     return budget if isinstance(budget, ModelCallBudget) else None
 
 
+def restore_planned_budget(planned_budget: int | None) -> int | None:
+    """Re-apply the planner's limit after a crash-restart before downstream refits (F-10)."""
+    budget = current_call_budget()
+    if budget is None or planned_budget is None:
+        return None
+    if budget.limit == budget.ceiling:
+        budget.limit = min(budget.limit, planned_budget)
+    return budget.limit
+
+
 # CONCEPT: shared-throttle, decision 2. One limiter per model name for the
 # whole process. The provider's limit belongs to the account, so every
 # gateway that calls the same model must take tokens from the same bucket;
