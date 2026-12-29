@@ -102,11 +102,17 @@ def revision_round_requests(failed_sections: int, last_round_claims: int) -> int
     )
 
 
-def fit_budget_to_critic_step(worst_requests: int, step_name: str) -> int | None:
+def feedback_revision_requests(section_count: int) -> int:
+    """The most requests one human-feedback revision pass can need: P-06 per section."""
+    return section_count * REQUESTS_PER_CHAT_CALL
+
+
+def fit_budget_to_step(worst_requests: int, step_name: str) -> int | None:
     """Set the limit to what has been sent plus this step's worst case, never above the ceiling.
 
-    Unlike fit_budget_to_plan, this may raise the limit: the critic's cost
-    was not in the plan (D-79). Outside a run there is no budget: None.
+    Unlike fit_budget_to_plan, this may raise the limit: critic and post-approval
+    feedback steps are not in the initial plan (D-79, D-98). Outside a run
+    there is no budget: None.
     """
     budget = current_call_budget()
     if budget is None:
@@ -121,6 +127,11 @@ def fit_budget_to_critic_step(worst_requests: int, step_name: str) -> int | None
         budget.ceiling,
     )
     return budget.limit
+
+
+def fit_budget_to_critic_step(worst_requests: int, step_name: str) -> int | None:
+    """Backwards-compatible alias for critic steps."""
+    return fit_budget_to_step(worst_requests, step_name)
 
 
 def revision_round_fits(worst_requests: int) -> bool:
