@@ -25,11 +25,10 @@ Raise a prompt's VERSION whenever its wording changes, and log the change in
 PROMPTS.md (rule G-9).
 """
 
-import re
-
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from graph.document_store import RetrievedChunk
+from shared.text_matching import neutralise_tags
 
 SEARCH_PASSAGE_PROMPT = ("P-15", "v2")
 GRADING_PROMPT = ("P-10", "v1")
@@ -97,19 +96,9 @@ CHUNK_TEMPLATE = """<chunk label="{label}" page="{page}">
 {text}
 </chunk>"""
 
-# "<chunk" or "</chunk", in any letter case, wherever it appears in chunk text.
-CHUNK_TAG_PATTERN = re.compile(r"<(/?chunk)", re.IGNORECASE)
-
-
 def neutralise_chunk_tags(chunk_text: str) -> str:
-    """Turn "<chunk" and "</chunk" into harmless text ("&lt;chunk").
-
-    Used on chunk text, and on every other text put near the chunk blocks
-    that a document or a model wrote: P-11's answer in P-12 and P-13, and the
-    first passage in P-15's retry (outside test review at the Phase 4 close,
-    F-9: an answer steered by a chunk could add a chunk of its own).
-    """
-    return CHUNK_TAG_PATTERN.sub(r"&lt;\1", chunk_text)
+    """Turn "<chunk" and "</chunk" (any case or spacing) into inert text."""
+    return neutralise_tags(chunk_text, "chunk")
 
 
 def label_chunks(chunks: list[RetrievedChunk]) -> dict[str, RetrievedChunk]:
