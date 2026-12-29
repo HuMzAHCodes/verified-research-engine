@@ -24,6 +24,7 @@ SQLITE_BUSY_TIMEOUT_MS = 5000
 # Explicitly allowlisting them prevents LangGraph JsonPlusSerializer warnings
 # and future strict-msgpack blocks without allowing arbitrary classes.
 ALLOWED_CHECKPOINT_MODELS = (
+    ("graph.document_store", "RetrievedChunk"),
     ("graph.state", "Approval"),
     ("graph.state", "ClaimVerdict"),
     ("graph.state", "Conflict"),
