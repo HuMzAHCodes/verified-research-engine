@@ -25,6 +25,7 @@ from typing import Any
 
 from graph.llm import ModelGateway
 from graph.prompts import writer as writer_prompts
+from graph.run_budget import feedback_revision_requests, fit_budget_to_step
 from graph.schemas import Outline, OutlineSection, SectionDraft
 from graph.state import ClaimVerdict, Finding, Section, SubQuestion
 
@@ -44,11 +45,14 @@ async def writer_node(
     state: Mapping[str, Any],
     *,
     gateway: ModelGateway,
-) -> dict[str, list[Section]]:
+) -> dict[str, Any]:
     """Outline, check the outline, then write each section from its own findings.
 
-    In the revise loop, revise the sections with failed claims instead.
+    On rejection feedback, revise every section with P-06 first; in the critic
+    revise loop, revise the sections with failed claims via P-05 instead.
     """
+    if is_feedback_revision(state):
+        return await revise_with_feedback(state, gateway)
     if is_revision(state):
         return await revise_sections(state, gateway)
     sub_questions: list[SubQuestion] = state["sub_questions"]
@@ -98,6 +102,11 @@ async def writer_node(
             )
         )
     return {"draft": draft}
+
+
+def is_feedback_revision(state: Mapping[str, Any]) -> bool:
+    """True when human approval rejected the draft with non-blank revision feedback."""
+    return bool((state.get("feedback") or "").strip()) and bool(state.get("draft"))
 
 
 def is_revision(state: Mapping[str, Any]) -> bool:
@@ -196,6 +205,36 @@ async def revise_sections(
         # The title and sub-questions stay the section's own: a revision cannot rename it.
         revised_draft.append(section.model_copy(update={"text": revised_text}))
     return {"draft": revised_draft}
+
+
+async def revise_with_feedback(
+    state: Mapping[str, Any], gateway: ModelGateway
+) -> dict[str, Any]:
+    """P-06 for each drafted section with human rejection feedback; clear feedback once consumed."""
+    feedback = str(state["feedback"]).strip()
+    draft: list[Section] = state["draft"]
+    fit_budget_to_step(feedback_revision_requests(len(draft)), "human feedback revision (P-06)")
+    all_findings: list[Finding] = state.get("findings", [])
+    findings_by_question = group_findings_with_evidence(all_findings)
+
+    revised_draft: list[Section] = []
+    for section in draft:
+        section_findings = findings_for_section(section, findings_by_question, all_findings)
+        section_draft = await gateway.structured(
+            SectionDraft,
+            writer_prompts.build_feedback_messages(
+                section.title, feedback, section.text, section_findings
+            ),
+            prompt_id=writer_prompts.FEEDBACK_PROMPT_ID,
+            prompt_version=writer_prompts.FEEDBACK_VERSION,
+            tier="writer",
+        )
+        revised_text = remove_unknown_markers(
+            section_draft.text, {finding.id for finding in section_findings}
+        )
+        # The title and sub-questions stay the section's own: feedback cannot rename it.
+        revised_draft.append(section.model_copy(update={"text": revised_text}))
+    return {"draft": revised_draft, "feedback": ""}
 
 
 def group_findings_with_evidence(findings: list[Finding]) -> dict[str, list[Finding]]:
