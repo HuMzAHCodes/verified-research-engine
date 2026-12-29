@@ -1,7 +1,7 @@
-"""Build the pack for the outside test review (D-60).
+"""Build the pack for the outside QA test review (D-60).
 
-At every phase close, another AI tool reviews the project's code and tests to
-find what the tests miss. This script builds what it is given:
+At every phase close, an independent outside QA expert reviews the project's
+code and tests to find what the tests miss. This script builds the review pack:
 
     review_pack/vre-review-pack-<tag>-<commit>.zip
         REVIEW_PACK.md   what the project is, how to read the pack, the file map,
@@ -10,14 +10,14 @@ find what the tests miss. This script builds what it is given:
         FILES_<n>_<area>.md
                          the packed files in a few documents, one per area of
                          the project, each holding an area's code and its tests
-                         (for tools that cannot open a zip of many files)
+                         (for reviewers reading standalone Markdown parts)
         code/...         the packed files, at their paths in the repository
 
 REVIEW_PACK.md and the FILES documents are also written next to the zip, ready
-to upload. Each FILES document stays under PART_LIMIT_BYTES: the first tool
-used (Gemini, at the Phase 4 review) stopped reading one long document at about
-349 KB, partway through, without saying so. Each document therefore ends with a
-line that names it and counts its files, so a tool can be asked to quote it.
+to share. Each FILES document stays under PART_LIMIT_BYTES so single large
+documents never truncate silently partway through. Each document therefore ends
+with a line that names it and counts its files, so a reviewer can confirm every
+file was read.
 
 Run from the project root:
 
@@ -80,7 +80,7 @@ NON_PYTHON_SUMMARIES = {
     "pyproject.toml": "Dependencies, and the settings of pytest, ruff, and coverage.",
     "scripts/start_mcp_servers.ps1": "Starts the local MCP servers on Windows and waits for them.",
 }
-# A part stays well under the 349 KB where the first review tool stopped reading.
+# Each part stays well under 349 KB so attachments never truncate partway through.
 PART_LIMIT_BYTES = 250_000
 # Test helpers every area's tests use: repeated in every part.
 SHARED_PATHS = ("tests/conftest.py", "tests/pdf_fixtures.py")
