@@ -21,6 +21,11 @@ from typing import Any
 import httpx
 from langchain_core.exceptions import ModelConnectionError, ModelTimeoutError
 
+try:
+    import httpx2
+except ImportError:  # pragma: no cover - google-genai bundles httpx2
+    httpx2 = None  # type: ignore[assignment]
+
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 # The longest wait before a retry, whatever a Retry-After header says, so a
 # wrong or very large value cannot stall a run (shared-throttle, choice B).
@@ -65,15 +70,18 @@ def error_chain(error: BaseException) -> Iterator[BaseException]:
         current = current.__cause__
 
 
-def response_of(error: BaseException) -> httpx.Response | None:
+def response_of(error: BaseException) -> httpx.Response | Any | None:
     """The vendor's HTTP reply, if the error or one of its causes carries one.
 
     Mistral's error (httpx.HTTPStatusError), Groq's (APIStatusError), and
-    Google's (ClientError, under LangChain's) all keep it as `.response`.
+    Google's (ClientError, under LangChain's; uses httpx2) keep it as `.response`.
     """
+    response_types: tuple[type, ...] = (
+        (httpx.Response, httpx2.Response) if httpx2 is not None else (httpx.Response,)
+    )
     for linked_error in error_chain(error):
         response = getattr(linked_error, "response", None)
-        if isinstance(response, httpx.Response):
+        if isinstance(response, response_types):
             return response
     return None
 
@@ -149,12 +157,15 @@ def is_transient_error(error: BaseException) -> bool:
     status = http_status_of(error)
     if status is not None:
         return status in RETRYABLE_STATUS_CODES and daily_quota_used_up(error) is None
-    network_failures = (
+    network_failures: tuple[type[BaseException], ...] = (
         httpx.RequestError,
         ConnectionError,
+        TimeoutError,
         ModelConnectionError,
         ModelTimeoutError,
     )
+    if httpx2 is not None:
+        network_failures = (*network_failures, httpx2.RequestError)
     return any(isinstance(linked_error, network_failures) for linked_error in error_chain(error))
 
 
