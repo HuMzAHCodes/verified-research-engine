@@ -286,7 +286,9 @@ class DocumentStore:
             vector_index = faiss.read_index(str(document_dir / INDEX_FILE_NAME))
             chunk_lines = (document_dir / CHUNKS_FILE_NAME).read_text(encoding="utf-8")
             stored_chunks = [
-                StoredChunk.model_validate(json.loads(line)) for line in chunk_lines.splitlines()
+                StoredChunk.model_validate(json.loads(line))
+                for line in chunk_lines.split("\n")
+                if line
             ]
             if not len(stored_chunks) == vector_index.ntotal == stored_document.chunk_count:
                 raise DocumentStoreError(
