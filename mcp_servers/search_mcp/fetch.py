@@ -129,7 +129,10 @@ def decode_body(body: bytes, declared_charset: str | None) -> str:
             charset = codecs.lookup(declared_charset).name
         except LookupError:
             pass  # a charset Python does not know: UTF-8, with replacements
-    return body.decode(charset, errors="replace")
+    try:
+        return body.decode(charset, errors="replace")
+    except LookupError:
+        return body.decode("utf-8", errors="replace")
 
 
 async def download_within_limits(
@@ -157,7 +160,12 @@ async def download_within_limits(
                         raise PageFetchError(
                             f"redirect without a location from {host_of(current_url)}"
                         )
-                    current_url = urljoin(current_url, next_location)
+                    try:
+                        current_url = urljoin(current_url, next_location)
+                    except ValueError as error:
+                        raise PageFetchError(
+                            f"invalid redirect URL from {host_of(current_url)}"
+                        ) from error
                     continue
                 if response.status_code >= 400:
                     raise PageFetchError(f"HTTP {response.status_code} from {host_of(current_url)}")
