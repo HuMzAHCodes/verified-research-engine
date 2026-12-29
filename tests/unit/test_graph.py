@@ -30,6 +30,14 @@ FIRST_QUESTION = "What does Symbotic sell?"
 SECOND_QUESTION = "Who are its customers?"
 
 
+@pytest.fixture(autouse=True)
+def graph_settings_as_designed(monkeypatch):
+    # Outside test review F-16: keep developer .env overrides from changing unit test counts.
+    monkeypatch.setattr(settings, "vre_max_model_calls_per_run", 200)
+    monkeypatch.setattr(settings, "vre_max_revisions", 3)
+    monkeypatch.setattr(settings, "vre_critic_concurrency", 3)
+
+
 def copied_from(page_number: int, answer: str) -> dict:
     page = web_page(page_number)
     return {"url": page.url, "passage": page.text.split(". ")[0] + ".", "answer": answer}
