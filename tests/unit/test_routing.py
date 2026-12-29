@@ -8,8 +8,8 @@ itself (D-87).
 
 import pytest
 
-from graph.routing import DONE, REVISE, route_after_critic
-from graph.state import ClaimVerdict
+from graph.routing import APPROVED, DONE, REJECTED, REVISE, route_after_approval, route_after_critic
+from graph.state import Approval, ClaimVerdict
 
 
 def test_an_open_loop_goes_back_to_the_writer():
@@ -50,3 +50,18 @@ def test_the_router_follows_the_critic_not_the_verdicts_or_the_count():
 
 def test_the_decisions_are_the_path_map_keys():
     assert (REVISE, DONE) == ("revise", "done")
+    assert (APPROVED, REJECTED) == ("approved", "rejected")
+
+
+def test_route_after_approval_routes_approved_to_finalize():
+    approval = Approval(decision="approved", reviewer_name="Alice")
+    assert route_after_approval({"approval": approval}) == APPROVED
+
+
+def test_route_after_approval_routes_rejected_to_writer():
+    approval = Approval(decision="rejected", reviewer_name="Alice")
+    assert route_after_approval({"approval": approval}) == REJECTED
+
+
+def test_route_after_approval_without_approval_defaults_to_rejected():
+    assert route_after_approval({}) == REJECTED
