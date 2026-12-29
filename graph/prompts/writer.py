@@ -20,11 +20,10 @@ check are never listed (D-80).
 Raise the version whenever the wording changes, and log it in PROMPTS.md.
 """
 
-import re
-
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from graph.state import ClaimVerdict, Finding, SubQuestion
+from shared.text_matching import neutralise_tags
 
 OUTLINE_PROMPT_ID = "P-03"
 OUTLINE_VERSION = "v1"
@@ -143,13 +142,9 @@ Findings:
 {finding_blocks}"""
 
 
-# "<finding", "</finding", "<passage", or "</passage", in any letter case.
-FINDING_TAG_PATTERN = re.compile(r"<(/?(?:finding|passage))", re.IGNORECASE)
-
-
 def neutralise_finding_tags(text: str) -> str:
-    """Turn finding and passage tags inside text into harmless text ("&lt;passage")."""
-    return FINDING_TAG_PATTERN.sub(r"&lt;\1", text)
+    """Turn finding and passage tags (any case or spacing) inside text into inert text."""
+    return neutralise_tags(text, "finding", "passage")
 
 
 def build_outline_messages(
