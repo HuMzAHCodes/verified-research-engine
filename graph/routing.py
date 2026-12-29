@@ -18,11 +18,16 @@ A router is not a node, so it lives here rather than in graph/nodes/ (D-89).
 from collections.abc import Mapping
 from typing import Any, Literal
 
-# The two decisions, used as the keys of the conditional edge's path_map.
+# The two critic decisions, used as the keys of the conditional edge's path_map.
 REVISE = "revise"
 DONE = "done"
 
+# The two human-approval decisions, used as the keys of the conditional edge's path_map.
+APPROVED = "approved"
+REJECTED = "rejected"
+
 CriticRoute = Literal["revise", "done"]
+ApprovalRoute = Literal["approved", "rejected"]
 
 
 def route_after_critic(state: Mapping[str, Any]) -> CriticRoute:
@@ -30,3 +35,11 @@ def route_after_critic(state: Mapping[str, Any]) -> CriticRoute:
     if state.get("loop_stop_reason"):
         return DONE
     return REVISE
+
+
+def route_after_approval(state: Mapping[str, Any]) -> ApprovalRoute:
+    """'approved' once the human approves, 'rejected' when sent back with feedback."""
+    approval = state.get("approval")
+    if approval is not None and approval.decision == APPROVED:
+        return APPROVED
+    return REJECTED
