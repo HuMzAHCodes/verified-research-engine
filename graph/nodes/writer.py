@@ -23,7 +23,7 @@ from collections import defaultdict
 from collections.abc import Mapping
 from typing import Any
 
-from graph.llm import ModelGateway
+from graph.llm import ModelGateway, restore_planned_budget
 from graph.prompts import writer as writer_prompts
 from graph.run_budget import feedback_revision_requests, fit_budget_to_step
 from graph.schemas import Outline, OutlineSection, SectionDraft
@@ -55,6 +55,7 @@ async def writer_node(
         return await revise_with_feedback(state, gateway)
     if is_revision(state):
         return await revise_sections(state, gateway)
+    restore_planned_budget(state.get("planned_budget"))
     sub_questions: list[SubQuestion] = state["sub_questions"]
     findings_by_question = group_findings_with_evidence(state.get("findings", []))
     if not findings_by_question:
@@ -333,32 +334,56 @@ def with_unique_titles(sections: list[OutlineSection]) -> list[OutlineSection]:
     return unique_sections
 
 
+# Bracketed citation variants including semicolon lists, Unicode hyphens, and CJK brackets (F-20).
+ANY_CITATION_BRACKET_PATTERN = re.compile(
+    r"\s?(?:\[|\u3010)([^\]\u3011]+?)(?:\]|\u3011)"
+)
+CITATION_ID_PART = re.compile(r"^[A-Za-z0-9]+[-–—\u2010-\u2015\u2212][A-Za-z0-9-]+$")
+FINDING_DASH_NORMALISER = str.maketrans(
+    {
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2012": "-",
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u2015": "-",
+        "\u2212": "-",
+    }
+)
+
+
 def remove_unknown_markers(section_text: str, allowed_finding_ids: set[str]) -> str:
     """Keep only ids that name a finding in this section's prompt.
 
-    Every id inside a marker is checked, including each id in a list such as
-    [Q2-F1, Q9-F1]. Unknown ids are dropped; a marker left with no ids is
-    removed, which leaves its sentence uncited. Phase 1 has no critic, so that
-    sentence stays in the draft; phase 5's claim check will catch it.
+    Every id inside a marker is checked, including semicolon/comma lists,
+    non-breaking/Unicode hyphens, and CJK brackets (F-20). Unknown ids are
+    dropped; a marker left with no ids is removed.
     """
     removed_ids: list[str] = []
     multi_id_marker_count = 0
 
     def keep_known_ids(marker_match: re.Match[str]) -> str:
         nonlocal multi_id_marker_count
-        cited_ids = [cited_id.strip() for cited_id in marker_match.group(1).split(",")]
-        if len(cited_ids) > 1:
+        raw_parts = [
+            part.strip() for part in re.split(r"[,;]", marker_match.group(1)) if part.strip()
+        ]
+        normalised_parts = [part.translate(FINDING_DASH_NORMALISER) for part in raw_parts]
+        if not normalised_parts or not any(
+            CITATION_ID_PART.match(part) for part in normalised_parts
+        ):
+            return marker_match.group(0)
+        if len(normalised_parts) > 1:
             multi_id_marker_count += 1
-        known_ids = [cited_id for cited_id in cited_ids if cited_id in allowed_finding_ids]
+        known_ids = [cited_id for cited_id in normalised_parts if cited_id in allowed_finding_ids]
         removed_ids.extend(
-            cited_id for cited_id in cited_ids if cited_id not in allowed_finding_ids
+            cited_id for cited_id in normalised_parts if cited_id not in allowed_finding_ids
         )
         if not known_ids:
             return ""
         leading_space = " " if marker_match.group(0).startswith((" ", "\n", "\t")) else ""
         return f"{leading_space}[{', '.join(known_ids)}]"
 
-    checked_text = MARKER_PATTERN.sub(keep_known_ids, section_text)
+    checked_text = ANY_CITATION_BRACKET_PATTERN.sub(keep_known_ids, section_text)
     if removed_ids:
         logger.warning("removed unknown markers: %s", removed_ids)
     if multi_id_marker_count:
