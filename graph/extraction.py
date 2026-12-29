@@ -112,6 +112,8 @@ async def extract_web_findings(
     )
 
     pages_by_url = {page.url: page for page in pages}
+    for page in pages:
+        pages_by_url.setdefault(page.url.replace('"', "%22"), page)
     kept_findings: list[Finding] = []
     dropped_findings: list[DroppedFinding] = []
     for proposed in reply.findings:
