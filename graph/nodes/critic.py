@@ -40,7 +40,13 @@ from typing import Any
 from pydantic import Field, create_model
 
 from graph.cited_units import CitedUnit, CutSection, cut_into_units
-from graph.claim_checks import CheckOutcome, ClaimCheckerLike, ClaimToCheck, check_claims
+from graph.claim_checks import (
+    CheckOutcome,
+    ClaimCheckerLike,
+    ClaimToCheck,
+    CriticError,
+    check_claims,
+)
 from graph.llm import ModelGateway
 from graph.prompts import critic as critic_prompts
 from graph.run_budget import (
@@ -56,6 +62,7 @@ from graph.state import ClaimVerdict, Conflict, Finding, LoopStopReason, Section
 logger = logging.getLogger(__name__)
 
 NO_CITATION_REASON = "no citation"
+BUDGET_REACHED_REASON = "the budget ceiling was reached before this claim could be checked"
 
 
 @dataclass(frozen=True)
@@ -254,15 +261,15 @@ def uncited_verdict(section_title: str, sentence: str) -> ClaimVerdict:
 
 def numbered_in_draft_order(
     draft: list[Section],
-    checked_titles: set[str],
-    new_verdicts_by_section: dict[str, list[ClaimVerdict]],
+    checked_indices: set[int],
+    new_verdicts_by_index: dict[int, list[ClaimVerdict]],
     previous_verdicts: list[ClaimVerdict],
 ) -> list[ClaimVerdict]:
     """This round's verdicts and the kept ones, section by section, numbered C1 onward."""
     in_order: list[ClaimVerdict] = []
-    for section in draft:
-        if section.title in checked_titles:
-            in_order += new_verdicts_by_section.get(section.title, [])
+    for section_index, section in enumerate(draft):
+        if section_index in checked_indices:
+            in_order += new_verdicts_by_index.get(section_index, [])
         else:
             in_order += [
                 verdict for verdict in previous_verdicts if verdict.section == section.title
@@ -322,12 +329,16 @@ async def critic_node(
     findings_by_id = {finding.id: finding for finding in findings}
 
     checked_titles = sections_to_check(draft, previous_verdicts)
-    cut_sections = {
-        section.title: cut_into_units(section.text)
-        for section in draft
+    checked_indices = [
+        section_index
+        for section_index, section in enumerate(draft)
         if section.title in checked_titles
+    ]
+    cut_sections = {
+        section_index: cut_into_units(draft[section_index].text)
+        for section_index in checked_indices
     }
-    sections_with_units = [title for title, cut in cut_sections.items() if cut.units]
+    sections_with_units = [index for index, cut in cut_sections.items() if cut.units]
     eligible_questions = (
         conflict_questions(state.get("sub_questions", []), findings) if is_round_zero else []
     )
@@ -338,63 +349,103 @@ async def critic_node(
     )
     call_slots = asyncio.Semaphore(concurrency)
 
-    async def split_with_slot(section_title: str) -> list[SplitClaim]:
+    async def split_with_slot(section_index: int) -> list[SplitClaim]:
         async with call_slots:
-            return await split_section(section_title, cut_sections[section_title], gateway)
+            return await split_section(
+                draft[section_index].title, cut_sections[section_index], gateway
+            )
 
     async with asyncio.TaskGroup() as task_group:
         split_tasks = {
-            title: task_group.create_task(split_with_slot(title)) for title in sections_with_units
+            index: task_group.create_task(split_with_slot(index)) for index in sections_with_units
         }
-    split_claims_by_section = {title: task.result() for title, task in split_tasks.items()}
+    split_claims_by_index = {index: task.result() for index, task in split_tasks.items()}
     claims_to_check = [
         split_claim
-        for split_claims in split_claims_by_section.values()
-        for split_claim in split_claims
+        for index in sections_with_units
+        for split_claim in split_claims_by_index[index]
     ]
 
     # P-09 runs alongside the checks (D-85), so this step's worst case holds
     # both: one request per check, and every P-09 call with its schema retry.
     # Sizing it for the checks alone left P-09's requests no room.
-    fit_budget_to_critic_step(
-        critic_check_requests(len(claims_to_check))
-        + critic_round_zero_requests(
-            sections_with_units=0, conflict_questions=len(eligible_questions)
-        ),
-        "the claim checks and P-09",
+    check_step_requests = critic_check_requests(
+        len(claims_to_check)
+    ) + critic_round_zero_requests(
+        sections_with_units=0, conflict_questions=len(eligible_questions)
     )
-    async with asyncio.TaskGroup() as task_group:
-        checks_task = task_group.create_task(
-            check_claims(
-                [
-                    ClaimToCheck(text=claim.text, finding_ids=claim.unit.finding_ids)
-                    for claim in claims_to_check
-                ],
-                findings_by_id,
-                checker,
-                concurrency,
+    if not is_round_zero and not revision_round_fits(check_step_requests):
+        # D-93 (F-8): P-05/P-07 expanded the claim count past the ceiling; end
+        # gracefully with unchecked claims marked unverified rather than crash.
+        budget_verdicts_by_index = {
+            index: [
+                verdict_for_claim(
+                    split_claim,
+                    CheckOutcome(
+                        verdict="unsupported",
+                        reason=BUDGET_REACHED_REASON,
+                        unverified=True,
+                    ),
+                )
+                for split_claim in split_claims_by_index.get(index, [])
+            ]
+            + [
+                uncited_verdict(draft[index].title, sentence)
+                for sentence in cut_section.uncited_sentences
+            ]
+            for index, cut_section in cut_sections.items()
+        }
+        verdicts = numbered_in_draft_order(
+            draft, set(checked_indices), budget_verdicts_by_index, previous_verdicts
+        )
+        verdicts = [
+            verdict if verdict.passed else verdict.model_copy(update={"unverified": True})
+            for verdict in verdicts
+        ]
+        return {
+            "claim_verdicts": verdicts,
+            "revise_count": revise_count,
+            "loop_stop_reason": "budget",
+        }
+
+    fit_budget_to_critic_step(check_step_requests, "the claim checks and P-09")
+    try:
+        async with asyncio.TaskGroup() as task_group:
+            checks_task = task_group.create_task(
+                check_claims(
+                    [
+                        ClaimToCheck(text=claim.text, finding_ids=claim.unit.finding_ids)
+                        for claim in claims_to_check
+                    ],
+                    findings_by_id,
+                    checker,
+                    concurrency,
+                )
             )
-        )
-        conflicts_task = (
-            task_group.create_task(find_conflicts(eligible_questions, gateway, call_slots))
-            if eligible_questions
-            else None
-        )
+            conflicts_task = (
+                task_group.create_task(find_conflicts(eligible_questions, gateway, call_slots))
+                if eligible_questions
+                else None
+            )
+    except* CriticError as error_group:
+        first_error = error_group.exceptions[0]
+        raise first_error from first_error.__cause__
     outcomes = iter(checks_task.result())
 
-    new_verdicts_by_section: dict[str, list[ClaimVerdict]] = {}
-    for title, cut_section in cut_sections.items():
+    new_verdicts_by_index: dict[int, list[ClaimVerdict]] = {}
+    for index, cut_section in cut_sections.items():
         section_verdicts = [
             verdict_for_claim(split_claim, next(outcomes))
-            for split_claim in split_claims_by_section.get(title, [])
+            for split_claim in split_claims_by_index.get(index, [])
         ]
         section_verdicts += [
-            uncited_verdict(title, sentence) for sentence in cut_section.uncited_sentences
+            uncited_verdict(draft[index].title, sentence)
+            for sentence in cut_section.uncited_sentences
         ]
-        new_verdicts_by_section[title] = section_verdicts
+        new_verdicts_by_index[index] = section_verdicts
 
     verdicts = numbered_in_draft_order(
-        draft, checked_titles, new_verdicts_by_section, previous_verdicts
+        draft, set(checked_indices), new_verdicts_by_index, previous_verdicts
     )
     stop_reason, next_round_requests = loop_decision(
         verdicts, previous_verdicts, checked_titles, revise_count, max_revisions
