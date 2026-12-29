@@ -37,6 +37,7 @@ from langgraph.graph.state import CompiledStateGraph
 
 from graph.document_store import DocumentNotStored, DocumentStore, RetrievedChunk
 from graph.extraction import cut_at_word
+from graph.llm import restore_planned_budget
 from graph.self_rag.graph import run_self_rag
 from graph.self_rag.nodes import checked_quotes
 from graph.self_rag.state import SelfRagResult
@@ -130,6 +131,7 @@ async def document_researcher_node(
 ) -> dict[str, list[Any]]:
     """Research one sub-question in the run's documents: one parallel branch."""
     sub_question = task["sub_question"]
+    restore_planned_budget(task.get("planned_budget"))
     result = await run_self_rag(self_rag_graph, sub_question.text, task["document_ids"])
     findings = document_findings(
         sub_question, result, file_names_by_document_id(document_store, task["document_ids"])
