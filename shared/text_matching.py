@@ -95,14 +95,18 @@ def normalise_for_matching(text: str) -> str:
 def continues_the_word(text: str, inside: int, outside: int) -> bool:
     """True if text[outside] carries on the word or figure ending at text[inside].
 
-    "unprofitable" carries on "profitable"; "1.25" and "1,250" carry on "1".
+    "unprofitable" carries on "profitable"; "1.25", "1,250", "-5", and ".5"
+    carry on their digits.
     """
     if not 0 <= outside < len(text):
         return False
     if text[inside].isalnum() and text[outside].isalnum():
         return True
-    # A decimal point or thousands separator between digits keeps a figure going.
     step = outside - inside
+    # A leading sign or leading decimal point before a digit belongs to the figure (F-2).
+    if step == -1 and text[inside].isdigit() and text[outside] in "-+.":
+        return True
+    # A decimal point or thousands separator between digits keeps a figure going.
     after_separator = outside + step
     return (
         text[inside].isdigit()
