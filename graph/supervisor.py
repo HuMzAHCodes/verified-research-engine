@@ -187,7 +187,7 @@ def build_graph(
             "checked (D-90)"
         )
         graph_builder.add_edge("writer", END)
-        return graph_builder.compile()
+        return graph_builder.compile(checkpointer=checkpointer)
 
     graph_builder.add_node(
         "critic",
@@ -243,15 +243,24 @@ def route_to_researchers(state: Mapping[str, Any]) -> list[Send] | str:
     happens next.
     """
     document_ids = list(state.get("document_ids", []))
+    budget_extra = (
+        {"planned_budget": state["planned_budget"]} if "planned_budget" in state else {}
+    )
     branch_tasks: list[Send] = []
     for sub_question in state["sub_questions"]:
         if sub_question.route in WEB_ROUTES:
-            branch_tasks.append(Send("web_researcher", {"sub_question": sub_question}))
+            branch_tasks.append(
+                Send("web_researcher", {"sub_question": sub_question, **budget_extra})
+            )
         if sub_question.route in DOCUMENT_ROUTES:
             branch_tasks.append(
                 Send(
                     "document_researcher",
-                    {"sub_question": sub_question, "document_ids": document_ids},
+                    {
+                        "sub_question": sub_question,
+                        "document_ids": document_ids,
+                        **budget_extra,
+                    },
                 )
             )
     return branch_tasks or "research_check"
