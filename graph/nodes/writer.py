@@ -272,7 +272,26 @@ def check_outline(
                 checked_sections[-1] = last_section.model_copy(
                     update={"sub_question_ids": [*last_section.sub_question_ids, sub_question.id]}
                 )
-    return checked_sections
+    return with_unique_titles(checked_sections)
+
+
+def with_unique_titles(sections: list[OutlineSection]) -> list[OutlineSection]:
+    """Disambiguate repeated titles so critic and report match each section uniquely (F-1)."""
+    seen_titles: set[str] = set()
+    unique_sections: list[OutlineSection] = []
+    for section in sections:
+        candidate = section.title
+        suffix = 2
+        while candidate in seen_titles:
+            candidate = f"{section.title} ({suffix})"
+            suffix += 1
+        seen_titles.add(candidate)
+        unique_sections.append(
+            section
+            if candidate == section.title
+            else section.model_copy(update={"title": candidate})
+        )
+    return unique_sections
 
 
 def remove_unknown_markers(section_text: str, allowed_finding_ids: set[str]) -> str:
