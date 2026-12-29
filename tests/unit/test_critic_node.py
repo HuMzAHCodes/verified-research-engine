@@ -10,10 +10,14 @@ checked again (TC-WRT-04), every way the loop ends (TC-VER-06, TC-VER-07),
 and P-09's conflicts in round 0 only (TC-VER-08, TC-VER-09).
 """
 
+import pytest
 from langchain_core.runnables import RunnableLambda
 
+from graph.citation_checker_client import CitationCheckerUnavailable, ClaimCheckError
+from graph.claim_checks import CriticError
 from graph.llm import MODEL_CALL_BUDGET_KEY, ModelCallBudget
 from graph.nodes.critic import NO_CITATION_REASON, critic_node
+from graph.report import render_brief
 from graph.state import ClaimVerdict, Finding, Section, SubQuestion
 from shared.claim_check import ClaimCheck
 from tests.conftest import ScriptedModel
@@ -55,6 +59,10 @@ CUSTOMERS = Section(
 )
 RISKS = Section(title="Risks", text="Losses continued [Q2-F1].")
 SUPPORTED = ClaimCheck(verdict="supported", quote="approximately 85% of revenue", reason="R.")
+SUPPORTED_DOC = ClaimCheck(
+    verdict="supported", quote="Walmart is our largest customer", reason="R."
+)
+SUPPORTED_RISKS = ClaimCheck(verdict="supported", quote="net loss of $91.0 million", reason="R.")
 UNSUPPORTED = ClaimCheck(verdict="unsupported", quote="", reason="Not stated.")
 NO_CONFLICTS = {"conflicts": []}
 
@@ -107,7 +115,7 @@ def round_zero_state(*sections: Section, sub_questions=SUB_QUESTIONS) -> dict:
 
 
 async def test_round_zero_numbers_claims_in_draft_order_with_ids_from_the_units(make_gateway):
-    checker = FakeChecker(SUPPORTED, UNSUPPORTED, SUPPORTED)
+    checker = FakeChecker(SUPPORTED, UNSUPPORTED, SUPPORTED_RISKS)
 
     update, decision_model = await run_critic(
         make_gateway,
@@ -159,7 +167,7 @@ async def test_everything_supported_ends_the_loop_without_a_revision(make_gatewa
         make_gateway,
         round_zero_state(RISKS, sub_questions=WEB_ONLY_QUESTIONS),
         [claims_reply(("Losses continued.", 1))],
-        FakeChecker(SUPPORTED),
+        FakeChecker(SUPPORTED_RISKS),
     )
 
     assert (update["revise_count"], update["loop_stop_reason"]) == (0, "all_supported")
@@ -242,7 +250,7 @@ PREVIOUS_ROUND = [
 
 
 async def test_a_revision_round_checks_only_the_revised_section_and_renumbers(make_gateway):
-    checker = FakeChecker(SUPPORTED, SUPPORTED)
+    checker = FakeChecker(SUPPORTED, SUPPORTED_DOC)
 
     update, decision_model = await run_critic(
         make_gateway,
@@ -385,7 +393,7 @@ async def test_p09_alongside_the_checks_fits_the_budget_of_that_step(make_gatewa
         make_gateway,
         round_zero_state(RISKS),
         [claims_reply(("Losses continued.", 1)), NO_CONFLICTS],
-        FakeChecker(SUPPORTED),
+        FakeChecker(SUPPORTED_RISKS),
         budget=budget,
     )
 
@@ -393,3 +401,127 @@ async def test_p09_alongside_the_checks_fits_the_budget_of_that_step(make_gatewa
     assert budget.requests_sent == 3
     assert update["loop_stop_reason"] == "all_supported"
     assert update["conflicts"] == []
+
+
+async def test_two_sections_with_one_title_are_both_checked(make_gateway):
+    # Outside test review F-1: duplicate titles must not overwrite an earlier section.
+    first = Section(title="Customers", text="Walmart is the largest customer [Q1-F1].")
+    second = Section(title="Customers", text="Losses continued [Q2-F1].")
+    update, decision_model = await run_critic(
+        make_gateway,
+        round_zero_state(first, second, sub_questions=WEB_ONLY_QUESTIONS),
+        [
+            claims_reply(("Walmart is the largest customer.", 1)),
+            claims_reply(("Losses continued.", 1)),
+        ],
+        FakeChecker(
+            SUPPORTED,
+            ClaimCheck(verdict="supported", quote="net loss of $91.0 million", reason="R."),
+        ),
+    )
+
+    assert len(decision_model.received_conversations) == 2
+    assert [v.finding_id for v in update["claim_verdicts"]] == ["Q1-F1", "Q2-F1"]
+
+
+async def test_a_dead_checker_stops_the_critic_with_critic_error(make_gateway):
+    # Outside test review F-4, D-92: CriticError is unwrapped from TaskGroups.
+    with pytest.raises(CriticError, match="cannot go on"):
+        await run_critic(
+            make_gateway,
+            round_zero_state(RISKS, sub_questions=WEB_ONLY_QUESTIONS),
+            [claims_reply(("Losses continued.", 1))],
+            FakeChecker(CitationCheckerUnavailable("citation-checker-mcp stopped answering")),
+        )
+
+
+async def test_a_round_that_fixes_some_claims_goes_on(make_gateway):
+    # Outside test review F-5: partial improvement (2 failed -> 1 failed) keeps the loop going.
+    two_failing = [
+        verdict("C1", "Customers", "Walmart is the largest customer.", "Q1-F1", "supported"),
+        verdict("C2", "Customers", "Walmart is 85% of revenue.", "Q1-D1", "unsupported"),
+        verdict(
+            "C3",
+            "Customers",
+            "The outlook is bright.",
+            None,
+            "unsupported",
+            reason=NO_CITATION_REASON,
+        ),
+        verdict("C4", "Risks", "Losses continued.", "Q2-F1", "supported"),
+    ]
+    revised = Section(
+        title="Customers",
+        text="Walmart is the largest customer [Q1-F1]. Walmart is 90% of revenue [Q1-D1].",
+    )
+    update, _ = await run_critic(
+        make_gateway,
+        {
+            "draft": [revised, RISKS],
+            "findings": FINDINGS,
+            "sub_questions": SUB_QUESTIONS,
+            "claim_verdicts": two_failing,
+            "revise_count": 1,
+        },
+        [
+            claims_reply(
+                ("Walmart is the largest customer.", 1), ("Walmart is 90% of revenue.", 2)
+            )
+        ],
+        FakeChecker(SUPPORTED, UNSUPPORTED),
+    )
+
+    assert (update["loop_stop_reason"], update["revise_count"]) == ("", 2)
+    assert not any(v.unverified for v in update["claim_verdicts"])
+    assert [v.claim_id for v in update["claim_verdicts"]] == ["C1", "C2", "C3"]
+
+
+async def test_a_checker_failure_on_a_two_finding_unit_is_counted_as_checker_failed(make_gateway):
+    # Outside test review F-6: "(also cites ...)" must not break the summary's count.
+    two_ids = Section(title="Customers", text="Walmart is the largest customer [Q1-F1, Q1-D1].")
+    update, _ = await run_critic(
+        make_gateway,
+        round_zero_state(two_ids),
+        [claims_reply(("Walmart is the largest customer.", 1)), NO_CONFLICTS],
+        FakeChecker(ClaimCheckError("retries used up")),
+    )
+
+    brief = render_brief(
+        "T",
+        [two_ids],
+        FINDINGS,
+        claim_verdicts=update["claim_verdicts"],
+        conflicts=[],
+        revise_count=0,
+        loop_stop_reason=update["loop_stop_reason"],
+    )
+    assert "1 checker failed" in brief
+
+
+async def test_a_revision_with_more_claims_than_estimated_ends_gracefully_with_budget(
+    make_gateway,
+):
+    # Outside test review F-8, D-93: if P-05/P-07 expands claims past the ceiling, end as "budget".
+    budget = ModelCallBudget(limit=7)
+    budget.requests_sent = 3
+    state = {
+        "draft": [Section(title="Risks", text="Losses continued [Q2-F1]. Losses grew [Q2-F1].")],
+        "findings": FINDINGS,
+        "sub_questions": WEB_ONLY_QUESTIONS,
+        "revise_count": 1,
+        "claim_verdicts": [verdict("C1", "Risks", "Losses continued.", "Q2-F1", "unsupported")],
+    }
+    four = claims_reply(
+        ("Losses continued.", 1),
+        ("Losses were large.", 1),
+        ("Losses grew.", 2),
+        ("Losses grew fast.", 2),
+    )
+
+    update, _ = await run_critic(
+        make_gateway, state, [four], FakeChecker(*[UNSUPPORTED] * 4), budget=budget
+    )
+
+    assert update["loop_stop_reason"] == "budget"
+    assert len(update["claim_verdicts"]) == 4
+    assert all(v.unverified for v in update["claim_verdicts"])
