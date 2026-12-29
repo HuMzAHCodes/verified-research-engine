@@ -33,13 +33,14 @@ Requirements: FR-VER-01, FR-VER-02, FR-VER-04 to FR-VER-08.
 
 import asyncio
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import Field, create_model
 
-from graph.cited_units import CitedUnit, CutSection, cut_into_units
+from graph.cited_units import CitedUnit, CutSection, cut_into_units, uncited_sentences_in
 from graph.claim_checks import (
     CheckOutcome,
     ClaimCheckerLike,
@@ -47,7 +48,7 @@ from graph.claim_checks import (
     CriticError,
     check_claims,
 )
-from graph.llm import ModelGateway
+from graph.llm import ModelCallError, ModelGateway
 from graph.prompts import critic as critic_prompts
 from graph.run_budget import (
     critic_check_requests,
@@ -137,10 +138,23 @@ def conflict_questions(
     return eligible
 
 
+def sentence_omitted_by_claims(sentence: str, unit_claims: list[str]) -> bool:
+    """True when a sentence in a multi-sentence unit has zero content-word overlap (F-14)."""
+    sentence_words = set(re.findall(r"[a-z0-9]{3,}", sentence.lower()))
+    if len(sentence_words) < 2:
+        return False
+    claim_words = {
+        word
+        for claim in unit_claims
+        for word in re.findall(r"[a-z0-9]{3,}", claim.lower())
+    }
+    return not (sentence_words & claim_words)
+
+
 async def split_section(
     section_title: str, cut_section: CutSection, gateway: ModelGateway
 ) -> list[SplitClaim]:
-    """P-07 for one section's cited units, every unit covered by at least one claim."""
+    """P-07 for one section's cited units, every unit and sentence covered (F-14)."""
     claim_list = await gateway.structured(
         claim_list_schema(len(cut_section.units)),
         critic_prompts.build_claim_messages([unit.text for unit in cut_section.units]),
@@ -164,6 +178,17 @@ async def split_section(
                 section_title,
             )
             unit_claims = [unit.text]
+        else:
+            unit_sentences = uncited_sentences_in(unit.text)
+            if len(unit_sentences) > 1:
+                for sentence in unit_sentences:
+                    if sentence_omitted_by_claims(sentence, unit_claims):
+                        logger.warning(
+                            "P-07 omitted sentence in unit %d of %r; checking it directly",
+                            unit.number,
+                            section_title,
+                        )
+                        unit_claims.append(sentence)
         split_claims += [
             SplitClaim(section_title=section_title, text=claim_text, unit=unit)
             for claim_text in unit_claims
@@ -288,6 +313,8 @@ def loop_decision(
     max_revisions: int,
 ) -> tuple[LoopStopReason, int]:
     """Why the loop ends, or "" and the worst case of the next revision round."""
+    if not verdicts:
+        return "no_progress", 0
     failures = revisable_failures(verdicts)
     if not failures:
         return "all_supported", 0
@@ -357,10 +384,15 @@ async def critic_node(
                 draft[section_index].title, cut_sections[section_index], gateway
             )
 
-    async with asyncio.TaskGroup() as task_group:
-        split_tasks = {
-            index: task_group.create_task(split_with_slot(index)) for index in sections_with_units
-        }
+    try:
+        async with asyncio.TaskGroup() as task_group:
+            split_tasks = {
+                index: task_group.create_task(split_with_slot(index))
+                for index in sections_with_units
+            }
+    except* (CriticError, ModelCallError) as error_group:
+        first_error = error_group.exceptions[0]
+        raise first_error from first_error.__cause__
     split_claims_by_index = {index: task.result() for index, task in split_tasks.items()}
     claims_to_check = [
         split_claim
@@ -376,9 +408,9 @@ async def critic_node(
     ) + critic_round_zero_requests(
         sections_with_units=0, conflict_questions=len(eligible_questions)
     )
-    if not is_round_zero and not revision_round_fits(check_step_requests):
-        # D-93 (F-8): P-05/P-07 expanded the claim count past the ceiling; end
-        # gracefully with unchecked claims marked unverified rather than crash.
+    if not revision_round_fits(check_step_requests):
+        # D-93 (F-8): P-05/P-07 expanded the claim count past the ceiling (or round 0
+        # itself cannot fit under budget.ceiling); end gracefully as "budget".
         budget_verdicts_by_index = {
             index: [
                 verdict_for_claim(
@@ -429,7 +461,7 @@ async def critic_node(
                 if eligible_questions
                 else None
             )
-    except* CriticError as error_group:
+    except* (CriticError, ModelCallError) as error_group:
         first_error = error_group.exceptions[0]
         raise first_error from first_error.__cause__
     outcomes = iter(checks_task.result())
