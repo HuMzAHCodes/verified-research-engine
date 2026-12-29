@@ -243,3 +243,22 @@ async def test_a_store_write_that_fails_is_an_ingestion_error(
     ):
         await make_service(ScriptedEmbeddings()).ingest(pdf_path)
     assert not store.vectors_dir.exists() or list(store.vectors_dir.iterdir()) == []
+
+
+async def test_a_faiss_write_runtime_error_is_an_ingestion_error(
+    make_service, store, uploads_folder, pages_by_path, monkeypatch
+):
+    # Outside test review F-13: FAISS C++ I/O failures raise RuntimeError, not OSError.
+    pdf_path = write_upload(uploads_folder, "report.pdf", b"%PDF- report bytes")
+    pages_by_path[str(pdf_path)] = ["Alpha text on the only page of this report."]
+
+    def failing_write_index(vector_index, path):
+        raise RuntimeError("Error in faiss::FileIOWriter: fopen failed")
+
+    monkeypatch.setattr(graph.document_store.faiss, "write_index", failing_write_index)
+
+    with pytest.raises(
+        IngestionError, match="report.pdf: ingestion stopped and nothing was stored"
+    ):
+        await make_service(ScriptedEmbeddings()).ingest(pdf_path)
+    assert not store.vectors_dir.exists() or list(store.vectors_dir.iterdir()) == []
