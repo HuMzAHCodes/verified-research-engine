@@ -312,6 +312,17 @@ def test_research_run_config_names_tags_and_identifies_the_run():
     assert run_config["run_id"] == run_id
     assert run_config["tags"] == [PHASE_TAG] == ["phase-6"]
     assert run_config["metadata"] == {"topic": TOPIC}
+    assert run_config["configurable"]["thread_id"] == str(run_id)
+
+
+def test_research_run_config_allows_explicit_thread_id_on_resume():
+    original_thread_id = uuid4()
+    resume_run_id = uuid4()
+
+    resume_config = research_run_config(TOPIC, resume_run_id, thread_id=original_thread_id)
+
+    assert resume_config["run_id"] == resume_run_id
+    assert resume_config["configurable"]["thread_id"] == str(original_thread_id)
 
 
 def test_every_run_gets_a_fresh_budget_of_the_configured_size():
