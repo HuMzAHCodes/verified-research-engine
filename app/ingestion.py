@@ -263,10 +263,10 @@ class IngestionService:
             self.store.save(stored_document, stored_chunks, vectors)
         except ScannedPdfRefused:
             raise
-        # OSError: the store's write itself failed (a full disk, a locked
-        # folder); its all-or-nothing save has already removed the partial
-        # folder (outside test review at the Phase 4 close, F-16).
-        except (PdfParserError, ModelCallError, DocumentStoreError, OSError) as error:
+        # OSError / RuntimeError: the store's write itself failed (a full disk, a
+        # locked folder, or FAISS's C++ I/O error, F-13); its all-or-nothing
+        # save has already removed the partial folder (F-16).
+        except (PdfParserError, ModelCallError, DocumentStoreError, OSError, RuntimeError) as error:
             raise IngestionError(
                 f"{pdf_path.name}: ingestion stopped and nothing was stored: {error}"
             ) from error
