@@ -15,6 +15,8 @@ unsupported mean; batching is then the only difference the checker-set
 measurement compares.
 """
 
+import re
+
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 PROMPT_ID = "P-08"
@@ -71,15 +73,12 @@ BATCH_HUMAN_TEMPLATE = """Claims:
 </passage>"""
 
 
+PASSAGE_TAG_PATTERN = re.compile(r"<\s*(/?\s*passage)", re.IGNORECASE)
+
+
 def neutralise_passage_tags(text: str) -> str:
-    """The text with any <passage> or </passage> tag made harmless, in any case."""
-    neutralised = text
-    for tag, harmless in (("</passage>", "(/passage)"), ("<passage>", "(passage)")):
-        position = neutralised.lower().find(tag)
-        while position != -1:
-            neutralised = neutralised[:position] + harmless + neutralised[position + len(tag) :]
-            position = neutralised.lower().find(tag, position + len(harmless))
-    return neutralised
+    """Turn <passage> and </passage> tags (any case, spacing, or attributes) into inert text."""
+    return PASSAGE_TAG_PATTERN.sub(r"&lt;\1", text)
 
 
 def build_messages(claim: str, source_text: str) -> list[BaseMessage]:
