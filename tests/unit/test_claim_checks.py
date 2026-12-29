@@ -15,6 +15,7 @@ import pytest
 from langchain_core.runnables import RunnableLambda
 
 from graph.citation_checker_client import (
+    CitationCheckerClient,
     CitationCheckerUnavailable,
     ClaimCheckError,
     DailyQuotaUsedUp,
@@ -31,7 +32,10 @@ from graph.claim_checks import (
 from graph.llm import MODEL_CALL_BUDGET_KEY, ModelCallBudget, ModelCallBudgetExceeded
 from graph.state import Finding
 from mcp_servers.citation_checker_mcp import checking as server_checking
+from mcp_servers.citation_checker_mcp.checking import ClaimChecker
+from mcp_servers.citation_checker_mcp.server import create_server
 from shared.claim_check import ClaimCheck
+from tests.conftest import ScriptedModel
 
 FINDINGS = {
     "Q1-F1": Finding(
@@ -163,6 +167,14 @@ async def test_a_quote_that_exists_only_across_the_join_is_refused():
     assert outcomes == [CheckOutcome(verdict="unsupported", reason=QUOTE_NOT_FOUND_REASON)]
 
 
+async def test_a_single_passage_quote_is_checked_in_the_graph_too():
+    # Outside test review F-12, D-95: single-passage quotes are checked in the graph too.
+    invented = ClaimCheck(verdict="supported", quote="accounted for 99% of revenue", reason="R.")
+    outcomes = await run_checks([claim("A.")], FakeChecker(invented))
+
+    assert outcomes == [CheckOutcome(verdict="unsupported", reason=QUOTE_NOT_FOUND_REASON)]
+
+
 def test_the_quote_reason_is_the_servers_own_words():
     assert QUOTE_NOT_FOUND_REASON == server_checking.QUOTE_NOT_FOUND_REASON
 
@@ -191,10 +203,9 @@ async def test_three_failed_checks_in_a_row_stop_the_run():
     failure = ClaimCheckError("401 bad key")
     checker = FakeChecker(failure, failure, failure, SUPPORTED)
 
-    with pytest.raises(ExceptionGroup) as raised:
+    with pytest.raises(CriticError, match="3 claim checks failed in a row"):
         await run_checks([claim(f"{n}.") for n in range(4)], checker, concurrency=1)
 
-    assert raised.group_contains(CriticError, match="3 claim checks failed in a row")
     # The fourth claim was never sent.
     assert len(checker.sent) == 3
 
@@ -210,8 +221,20 @@ async def test_three_failed_checks_in_a_row_stop_the_run():
 async def test_a_used_up_quota_or_a_dead_server_stops_the_run_at_once(error):
     checker = FakeChecker(error, SUPPORTED)
 
-    with pytest.raises(ExceptionGroup) as raised:
+    with pytest.raises(CriticError, match="cannot go on"):
         await run_checks([claim("A."), claim("B.")], checker, concurrency=1)
 
-    assert raised.group_contains(CriticError, match="cannot go on")
     assert len(checker.sent) == 1
+
+
+async def test_a_claim_longer_than_the_server_accepts_does_not_trip_the_breaker():
+    # Outside test review F-7: an oversized unit checked whole must not trip the circuit breaker.
+    server = create_server(ClaimChecker(ScriptedModel(), model_name="m", requests_per_second=1000))
+    long_claim = "Revenue grew " + "very " * 500 + "fast."
+    async with CitationCheckerClient.connect(server) as checker:
+        outcomes = await check_claims([claim(long_claim)] * 3, FINDINGS, checker, 1)
+
+    assert len(outcomes) == 3
+    assert all(
+        outcome.unverified and outcome.reason != CHECKER_FAILED_REASON for outcome in outcomes
+    )
