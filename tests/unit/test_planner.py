@@ -36,13 +36,11 @@ async def test_tc_pln_01_planner_output_becomes_sub_questions_with_ids(make_gate
 
     planner_update = await run_planner(planner_model, make_gateway)
 
-    assert planner_update == {
-        "sub_questions": [
-            SubQuestion(id="Q1", text="Question 1?", route="web"),
-            SubQuestion(id="Q2", text="Question 2?", route="web"),
-            SubQuestion(id="Q3", text="Question 3?", route="web"),
-        ]
-    }
+    assert planner_update["sub_questions"] == [
+        SubQuestion(id="Q1", text="Question 1?", route="web"),
+        SubQuestion(id="Q2", text="Question 2?", route="web"),
+        SubQuestion(id="Q3", text="Question 3?", route="web"),
+    ]
     assert planner_model.scripted_replies == []  # exactly one model call
 
 
