@@ -36,6 +36,7 @@ from typing import Any
 from langgraph.graph.state import CompiledStateGraph
 
 from graph.document_store import DocumentNotStored, DocumentStore, RetrievedChunk
+from graph.extraction import cut_at_word
 from graph.self_rag.graph import run_self_rag
 from graph.self_rag.nodes import checked_quotes
 from graph.self_rag.state import SelfRagResult
@@ -113,8 +114,8 @@ def document_findings(
             source_type="document",
             locator=f"{chunk.document_id}#page={chunk.page}",
             title=f"{file_names.get(chunk.document_id, chunk.document_id)}, page {chunk.page}",
-            # The chunk is an exact slice of its page; cut only for the prompt (G-7).
-            passage=chunk.text[:max_passage_chars],
+            # The chunk is an exact slice of its page; cut at a word for the prompt (G-7, F-11).
+            passage=cut_at_word(chunk.text, max_passage_chars),
             answer=result.answer,
         )
         for position, chunk in enumerate(cited_chunks(sub_question.id, result), start=1)
