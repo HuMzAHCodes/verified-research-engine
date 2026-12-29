@@ -48,7 +48,7 @@ check. The server's own retries are not seen here (D-79).
 
 import logging
 
-from graph.llm import current_call_budget
+from graph.llm import TRANSPORT_ATTEMPTS, current_call_budget
 from graph.nodes.document_researcher import DOCUMENT_ROUTES
 from graph.nodes.researcher import WEB_ROUTES
 from graph.self_rag.state import MAX_REVISIONS, MAX_SEARCH_PASSES
@@ -103,8 +103,9 @@ def revision_round_requests(failed_sections: int, last_round_claims: int) -> int
 
 
 def feedback_revision_requests(section_count: int) -> int:
-    """The most requests one human-feedback revision pass can need: P-06 per section."""
-    return section_count * REQUESTS_PER_CHAT_CALL
+    """The most requests one human-feedback revision pass can need: P-06 per section,
+    allowing schema and transport retries up to the run ceiling (D-98, F-4)."""
+    return section_count * REQUESTS_PER_CHAT_CALL * TRANSPORT_ATTEMPTS
 
 
 def fit_budget_to_step(worst_requests: int, step_name: str) -> int | None:
