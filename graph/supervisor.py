@@ -71,6 +71,7 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Send
@@ -81,18 +82,27 @@ from graph.llm import MODEL_CALL_BUDGET_KEY, ModelCallBudget, ModelGateway
 from graph.mcp_client import Toolbox
 from graph.nodes.critic import critic_node
 from graph.nodes.document_researcher import DOCUMENT_ROUTES, document_researcher_node
+from graph.nodes.finalize import finalize_node
+from graph.nodes.human_approval import human_approval_node
 from graph.nodes.planner import planner_node
 from graph.nodes.researcher import WEB_ROUTES, research_check_node, web_researcher_node
 from graph.nodes.writer import writer_node
 from graph.retrieval import HybridRetriever
-from graph.routing import DONE, REVISE, route_after_critic
+from graph.routing import (
+    APPROVED,
+    DONE,
+    REJECTED,
+    REVISE,
+    route_after_approval,
+    route_after_critic,
+)
 from graph.self_rag.graph import build_self_rag_graph
 from graph.state import RunState
 from settings import settings
 
 # CONCEPT: tracing-from-day-one. Tag on every run's root trace; updated when a
 # phase changes the graph, so traces from different phases can be told apart.
-PHASE_TAG = "phase-5"
+PHASE_TAG = "phase-6"
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +133,7 @@ def build_graph(
     max_sub_questions: int | None = None,
     document_store: DocumentStore | None = None,
     checker: ClaimCheckerLike | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
 ) -> CompiledStateGraph:
     """Wire the nodes in order and compile the graph.
 
@@ -189,11 +200,30 @@ def build_graph(
         ),
     )
     graph_builder.add_edge("writer", "critic")
+    if checkpointer is None:
+        logger.warning(
+            "no checkpointer given: the run skips the human approval gate and finalization (D-100)"
+        )
+        graph_builder.add_conditional_edges(
+            "critic", route_after_critic, {REVISE: "writer", DONE: END}
+        )
+        return graph_builder.compile()
+
+    graph_builder.add_node("human_approval", human_approval_node)
+    graph_builder.add_node("finalize", finalize_node)
     # CONCEPT: conditional-routing, decision 2 (D-88). The router returns a
     # decision; this map turns it into a node. Phase 6 maps DONE to
     # human_approval here, and the router does not change.
-    graph_builder.add_conditional_edges("critic", route_after_critic, {REVISE: "writer", DONE: END})
-    return graph_builder.compile()
+    graph_builder.add_conditional_edges(
+        "critic", route_after_critic, {REVISE: "writer", DONE: "human_approval"}
+    )
+    graph_builder.add_conditional_edges(
+        "human_approval",
+        route_after_approval,
+        {APPROVED: "finalize", REJECTED: "writer"},
+    )
+    graph_builder.add_edge("finalize", END)
+    return graph_builder.compile(checkpointer=checkpointer)
 
 
 def route_to_researchers(state: Mapping[str, Any]) -> list[Send] | str:
