@@ -187,6 +187,7 @@ class RunState(TypedDict, total=False):
     # claims back to the writer; capped by MAX_CLAIM_REVISIONS (FR-VER-06).
     revise_count: int
     loop_stop_reason: LoopStopReason
+    planned_budget: int
     # CONCEPT: interrupt-and-resume (D-13, D-14, D-96 to D-99). Written at the
     # approval gate and finalize; none carry a reducer, so each update replaces.
     approval: Approval | None
@@ -194,7 +195,7 @@ class RunState(TypedDict, total=False):
     final_report: str
 
 
-class WebResearchTask(TypedDict):
+class WebResearchTask(TypedDict, total=False):
     """What one web_researcher branch receives: one sub-question, nothing else.
 
     CONCEPT: parallel-fan-out. A Send carries its own input to the node it
@@ -204,9 +205,10 @@ class WebResearchTask(TypedDict):
     """
 
     sub_question: SubQuestion
+    planned_budget: int | None
 
 
-class DocumentResearchTask(TypedDict):
+class DocumentResearchTask(TypedDict, total=False):
     """What one document_researcher branch receives (concept subgraph-wrapper, decision 4).
 
     The sub-question and the run's document ids, nothing else: like a web
@@ -217,3 +219,4 @@ class DocumentResearchTask(TypedDict):
 
     sub_question: SubQuestion
     document_ids: list[str]
+    planned_budget: int | None
