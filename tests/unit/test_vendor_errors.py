@@ -12,6 +12,7 @@ import logging
 
 import groq
 import httpx
+import httpx2
 import pytest
 from google.genai import errors as google_errors
 from langchain_core.exceptions import ModelTimeoutError
@@ -173,11 +174,22 @@ def test_groqs_retry_after_header_is_read_from_its_reply():
         (google_refusal(403, "PERMISSION_DENIED", []), False),
         (google_refusal(503, "UNAVAILABLE", []), True),
         (groq_dropped_connection(), True),
+        (httpx2.ReadTimeout("timed out"), True),
+        (TimeoutError("timed out"), True),
         (ModelTimeoutError("the request timed out"), True),
         # Mistral's refusal at the Phase 5 opening: an account without API access.
         (http_error(402), False),
     ],
-    ids=["google-400", "google-403", "google-503", "groq-connection", "timeout", "mistral-402"],
+    ids=[
+        "google-400",
+        "google-403",
+        "google-503",
+        "groq-connection",
+        "httpx2-timeout",
+        "builtin-timeout",
+        "timeout",
+        "mistral-402",
+    ],
 )
 def test_what_a_wait_can_fix_is_the_same_for_every_vendor(refusal, transient):
     assert is_transient_error(refusal) == transient
