@@ -21,12 +21,11 @@ The texts are PROMPTS.md's, word for word. Raise the version whenever the
 wording changes, and log it in PROMPTS.md.
 """
 
-import re
-
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
 from graph.prompts.writer import format_finding_block, neutralise_finding_tags
 from graph.state import Finding
+from shared.text_matching import neutralise_tags
 
 CLAIMS_PROMPT_ID = "P-07"
 CLAIMS_VERSION = "v2"
@@ -68,13 +67,9 @@ Document findings:
 Web findings:
 {web_finding_blocks}"""
 
-# "<unit" or "</unit", in any letter case.
-UNIT_TAG_PATTERN = re.compile(r"<(/?unit)", re.IGNORECASE)
-
-
 def neutralise_unit_tags(text: str) -> str:
-    """Turn unit tags inside text into harmless text ("&lt;unit")."""
-    return UNIT_TAG_PATTERN.sub(r"&lt;\1", text)
+    """Turn unit tags (any case or spacing) inside text into inert text."""
+    return neutralise_tags(text, "unit")
 
 
 def format_unit_block(unit_number: int, unit_text: str) -> str:
