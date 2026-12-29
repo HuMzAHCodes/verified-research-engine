@@ -132,6 +132,10 @@ def test_the_matching_rule(passage, is_copy):
         ("Revenue grew by 12.5 percent over the prior year.", "5 percent over the prior year."),
         # A word cut at its end.
         ("Symbotic sells warehouse automation to large retailers.", "Symbotic sells warehouse au"),
+        # A minus sign or leading decimal point cut off a figure (outside review F-2).
+        ("Revenue changed by -5% in fiscal year 2025.", "5% in fiscal year 2025."),
+        ("Revenue changed by \u22125% in fiscal year 2025.", "5% in fiscal year 2025."),
+        ("Margin was .5 percent of total revenue.", "5 percent of total revenue."),
     ],
 )
 def test_a_passage_cut_inside_a_word_or_figure_is_not_a_copy(page_text, passage):
@@ -144,6 +148,9 @@ def test_a_passage_cut_inside_a_word_or_figure_is_not_a_copy(page_text, passage)
     [
         # A figure that ends the sentence: the full stop is not part of it.
         ("Total revenue for the year was $1.2.", "Total revenue for the year was $1.2"),
+        # Including the sign or leading decimal point matches whole.
+        ("Revenue changed by -5% in fiscal year 2025.", "-5% in fiscal year 2025."),
+        ("Margin was .5 percent of total revenue.", ".5 percent of total revenue."),
         # Punctuation at either end of the passage.
         ("He said: (the largest customer) is Walmart.", "(the largest customer) is Walmart."),
         # The first place is cut inside a word, a later one is whole: the later one counts.
