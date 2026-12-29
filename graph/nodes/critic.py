@@ -340,7 +340,9 @@ async def critic_node(
     }
     sections_with_units = [index for index, cut in cut_sections.items() if cut.units]
     eligible_questions = (
-        conflict_questions(state.get("sub_questions", []), findings) if is_round_zero else []
+        conflict_questions(state.get("sub_questions", []), findings)
+        if is_round_zero and "conflicts" not in state
+        else []
     )
 
     fit_budget_to_critic_step(
@@ -473,6 +475,6 @@ async def critic_node(
         "revise_count": revise_count,
         "loop_stop_reason": stop_reason,
     }
-    if is_round_zero:
+    if is_round_zero and "conflicts" not in state:
         update["conflicts"] = conflicts_task.result() if conflicts_task else []
     return update
