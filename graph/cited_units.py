@@ -29,6 +29,8 @@ TRAILING_PUNCTUATION = re.compile(r"[.!?;:]+")
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 # A piece of text with no letter or digit (a stray full stop) is not a claim.
 HAS_WORDS = re.compile(r"[^\W_]")
+# Pure gap disclosure requested by P-06 when gathered findings lack an item (F-7).
+GAP_DISCLOSURE_PATTERN = re.compile(r"^the research did not find [^.;!\n]+[.!]?$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -58,11 +60,11 @@ def ids_in_marker(marker_body: str) -> tuple[str, ...]:
 
 
 def uncited_sentences_in(text: str) -> list[str]:
-    """The sentences of uncited text, leaving out pieces with no words."""
+    """The sentences of uncited text, leaving out stray punctuation and pure gap disclosures."""
     return [
         sentence.strip()
         for sentence in SENTENCE_END.split(text.strip())
-        if HAS_WORDS.search(sentence)
+        if HAS_WORDS.search(sentence) and not GAP_DISCLOSURE_PATTERN.match(sentence.strip())
     ]
 
 
