@@ -39,7 +39,7 @@ from graph.citation_checker_client import (
 )
 from graph.run_budget import spend_check_request
 from graph.state import Finding, Verdict
-from shared.claim_check import PASSING_VERDICT, ClaimCheck
+from shared.claim_check import MAX_CLAIM_CHARS, PASSING_VERDICT, ClaimCheck
 from shared.text_matching import occurs_in
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,7 @@ logger = logging.getLogger(__name__)
 # Failed checks in a row that stop the run (D-80).
 CIRCUIT_BREAKER_FAILURES = 3
 CHECKER_FAILED_REASON = "checker failed"
+CLAIM_TOO_LONG_REASON = "claim is longer than the checker accepts"
 NO_PASSAGE_REASON = "the cited finding has no passage"
 # The server's reason for a quote that is not in the passage (FR-VER-03); the
 # graph never imports mcp_servers/, so the words are repeated here and a test
@@ -114,15 +115,14 @@ def passages_for(finding_ids: tuple[str, ...], findings_by_id: dict[str, Finding
 
 
 def outcome_from_check(claim_check: ClaimCheck, passages: list[str]) -> CheckOutcome:
-    """The checker's verdict, with a joined-passage quote checked against each passage (D-78).
+    """The checker's verdict, with the quote checked against each cited passage (D-78, D-95).
 
-    The server already checked the quote against the joined text; a quote
-    that exists only across the join (the end of one passage and the start
-    of the next) is invented, so it fails here.
+    Even for one passage, re-check the quote in the graph so an invented quote
+    from a remote or faulty server is never accepted; for two passages, a quote
+    that exists only across the join also fails here.
     """
     if (
         claim_check.verdict == PASSING_VERDICT
-        and len(passages) > 1
         and not any(occurs_in(claim_check.quote, passage) for passage in passages)
     ):
         return CheckOutcome(verdict="unsupported", reason=QUOTE_NOT_FOUND_REASON)
@@ -153,6 +153,12 @@ async def check_claims(
         passages = passages_for(claim.finding_ids, findings_by_id)
         if not passages:
             return CheckOutcome(verdict="unsupported", reason=NO_PASSAGE_REASON)
+        if len(claim.text) > MAX_CLAIM_CHARS:
+            # Outside review F-7: an oversized unit checked whole cannot pass
+            # the tool's input limit and is not a fault in the checker itself.
+            return CheckOutcome(
+                verdict="unsupported", reason=CLAIM_TOO_LONG_REASON, unverified=True
+            )
         async with call_slots:
             if run_stopped.is_set():
                 raise asyncio.CancelledError
@@ -178,7 +184,11 @@ async def check_claims(
         return outcome_from_check(claim_check, passages)
 
     # A TaskGroup cancels the checks still running as soon as one raises, so
-    # a stopped run sends no more requests.
-    async with asyncio.TaskGroup() as task_group:
-        check_tasks = [task_group.create_task(check_one(claim)) for claim in claims]
+    # a stopped run sends no more requests. Unwrap CriticError (D-92, F-4).
+    try:
+        async with asyncio.TaskGroup() as task_group:
+            check_tasks = [task_group.create_task(check_one(claim)) for claim in claims]
+    except* CriticError as error_group:
+        first_error = error_group.exceptions[0]
+        raise first_error from first_error.__cause__
     return [check_task.result() for check_task in check_tasks]
