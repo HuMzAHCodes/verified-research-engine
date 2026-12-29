@@ -2,8 +2,7 @@
 
 Verified Research Engine (VRE) writes sourced research briefs. You give it a topic, and optionally your own PDF documents; it splits the topic into questions, answers each one from public web pages, your documents, or both, and writes a brief in which every factual sentence cites a passage copied word for word from the page it came from.
 
-> **Status: in development. Phase 4 of 12 is complete; Phase 5 has started.** At the Phase 5 opening the model vendor, Mistral, stopped offering API access on its free plan. The chat models moved to the Gemini API's free tier and the embeddings to the machine that runs the project, with one layer of code changed; every Phase 2 to 4 check passed again on the new models. The first Phase 5 piece is built: a third MCP server that judges whether a cited passage supports a claim.
-> Today a topic and your PDFs go in and a cited brief comes out. Web pages are read through the project's own MCP server; documents are read by a second MCP server, stored, and searched by a Self-RAG subgraph that checks its own answers; document sources are cited by page. Every cited passage is checked in code to occur on its page; whether each sentence is supported by its passage is checked from Phase 5. Human approval and the API arrive in later phases (see [Roadmap](#roadmap)).
+> **Status: in development. Phase 5 of 12 is complete.** Every claim in a brief is now checked against its cited passage by `citation-checker-mcp`, failed claims go through a capped revision loop (`critic` -> `writer`), document/web conflicts are reported, and claims still failing at the cap stay visibly labelled unverified. Human approval and the API arrive in later phases (see [Roadmap](#roadmap)).
 
 When finished, VRE will differ from a general AI report writer in three ways:
 
@@ -17,14 +16,15 @@ The same topic, at the end of each phase, so the two can be compared:
 
 | Brief | What it shows |
 | --- | --- |
+| [Phase 5: verified brief on Symbotic, with its annual report](notebooks/phase_05_brief.md) | Every claim checked against its cited passage by `citation-checker-mcp`: 28 -> 24 claims (21/28 -> 24/24 supported after 1 revision round, `all_supported`), 83 of 83 allowed requests, 410.0 s |
 | [Phase 4: due diligence on Symbotic, with its annual report](notebooks/phase_04_brief.md) | Three sub-questions answered from the annual report, two from the web, one from both: 9 web and 7 document findings, the document ones cited by page; 35 model requests of a budget of 118 sized to the plan; 42.5 s |
 | [Phase 3: due diligence on Symbotic](notebooks/phase_03_brief.md) | The six sub-questions researched at the same time; 14 findings, 0 sub-questions without evidence. Four runs of this topic took 43.7 to 84.6 s, against 99.4 s in Phase 2 |
 | [Phase 2: the same topic](notebooks/phase_02_brief.md) | Passages chosen from pages the system read, each checked to be on its page; sub-questions researched one after another |
 | [Phase 1: the same topic](notebooks/phase_01_brief.md) | Passages were the snippets a search engine returned, some only loosely related to the question |
 
-Each brief's header lists the prompt versions, the models, and the run numbers that produced it. [`notebooks/phase_04.ipynb`](notebooks/phase_04.ipynb) times a document's ingestion request by request, runs the brief with the annual report, checks every document citation against its page, compares the four phases, and ends with the **phase record**: the problems met while building Phase 4 and what was decided about each.
+Each brief's header lists the prompt versions, the models, and the run numbers that produced it. [`notebooks/phase_05.ipynb`](notebooks/phase_05.ipynb) runs the full verify-and-revise loop on the annual report, times each node and critic round, compares Phases 1 to 5, and ends with the **phase record** and outside test review.
 
-## How it works (Phase 4)
+## How it works (Phase 5)
 
 **Once per document (ingestion):**
 
@@ -65,7 +65,14 @@ research_check       stops the run if every web search failed, instead of writin
 writer               one outline call, then one call per section, given only that section's
   |                  findings; every citation is checked against them in code
   v
-brief                Markdown; web sources cited by address, document sources by page
+critic               cuts sections at markers into cited units (uncited sentences fail at once),
+  |                  splits units into claims (P-07 v2), checks each via citation-checker-mcp
+  |                  (quote verified in code), checks web/document conflicts (P-09) in round 0;
+  |                  sends failed sections back to writer (P-05 v2) up to 3 rounds, or stops
+  |                  on all_supported / no_progress / budget; labels remaining failures unverified
+  v
+brief                Markdown; conflicting evidence, cited sources (web by address, docs by page),
+                     and the verification summary last
 ```
 
 ```text
@@ -97,7 +104,7 @@ The graph never imports a search, page-reading, or PDF library: it reaches tools
 | A page that cannot be read is skipped; a search server that is gone stops the run | `graph/nodes/researcher.py` |
 | The search server refuses private and internal addresses, on every redirect, including ones hidden inside IPv6 forms or written as numbers | `mcp_servers/search_mcp/url_safety.py` |
 | The whole graph is tested end to end with a scripted model, scripted embeddings, a fake toolbox, and a store in a temporary folder, with no network; replies to parallel calls are keyed to their prompt, so the tests do not depend on timing | `tests/` |
-| Every phase closes with an outside test review: a reviewer that has seen none of the work reads the code and tests and looks for what they miss. At the Phase 4 close, 393 passing tests and 96% coverage had missed 15 bugs; each was fixed only after a test failed on the old code (501 scripted tests and 98% coverage after) | `scripts/make_review_pack.py` |
+| Every phase closes with an outside test review: a reviewer that has seen none of the work reads the code and tests and looks for what they miss. Phase 4 close: 393 -> 501 scripted tests, 15 bugs fixed; Phase 5 close: 760 -> 784 scripted tests, 98% coverage, 12 bugs/security gaps fixed | `scripts/make_review_pack.py` |
 
 ## Stack
 
@@ -153,7 +160,7 @@ It prints the document's id. The notebook uses Symbotic's annual report (Form 10
 
 **One real brief:** with the servers running and the annual report ingested, run `uv run pytest tests/live/test_graph_documents_live.py -m live -s`. It writes a brief from the web and the report and prints it with its run numbers: on Gemini, about 26 model requests, up to 6 searches, and about five minutes, most of it the writer.
 
-`notebooks/phase_04.ipynb` is the record of the Phase 4 run on Mistral. Its first cells time ingestion through Mistral's embeddings client, which left the code at the Phase 5 set-up, so it runs as written only at the tag `phase-04`. The Phase 5 notebook arrives at the Phase 5 close.
+`notebooks/phase_04.ipynb` is the record of the Phase 4 run on Mistral. Its first cells time ingestion through Mistral's embeddings client, which left the code at the Phase 5 set-up, so it runs as written only at the tag `phase-04`. `notebooks/phase_05.ipynb` runs the Phase 5 graph with the critic loop and writes `notebooks/phase_05_brief.md`.
 
 **The claim checker on its labelled cases:** with the servers running, `uv run pytest tests/live/test_citation_checker_live.py -m live -s` checks the 26 cases in `evals/checker_set.jsonl` and prints the agreement per verdict and every miss (26 requests, about six and a half minutes).
 
@@ -182,9 +189,12 @@ graph/
   local_embeddings.py    the embedding model that runs on this machine
   mcp_client.py          McpToolbox: the graph's only way to reach web tools
   citation_checker_client.py  the client for citation-checker-mcp
+  cited_units.py         cuts sections into cited units and uncited sentences
+  claim_checks.py        runs claim checks 3 in flight with circuit breaker and quote verification
   extraction.py          P-02 and the word-for-word checks
   document_store.py      FAISS indexes and chunks, one folder per document
   retrieval.py           keyword and meaning search, merged by rank
+  routing.py             route_after_critic: back to writer or on
   run_budget.py          a run's request budget, sized to its plan
   schemas.py             what each model call must return
   state.py               what a run keeps between steps
@@ -192,7 +202,7 @@ graph/
   report.py              renders a brief as Markdown
   self_rag/              the Self-RAG subgraph: its state, nodes, and wiring
   prompts/               prompt text, one module per prompt group, each with a version
-  nodes/                 planner, web researcher, document researcher, writer
+  nodes/                 planner, web researcher, document researcher, writer, critic
 shared/                  rules the graph and the servers both use: the copy check, vendor errors, ClaimCheck
 mcp_servers/
   search_mcp/            web_search and fetch_page; its own settings; the address check
@@ -209,6 +219,8 @@ tests/
   unit/                  scripted tests: no keys, no network
   live/                  real API checks, run on request
 notebooks/
+  phase_05.ipynb         the Phase 5 verified brief run, record, and outside test review
+  phase_05_brief.md      the Phase 5 verified brief
   phase_04.ipynb         ingestion timed, one real run with the annual report, and the Phase 4 record
   phase_04_brief.md      the brief it wrote
   phase_03.ipynb         the Phase 3 record (re-running it now uses the Phase 4 graph)
@@ -228,7 +240,7 @@ data/                    your uploads and the vector store; ignored by git
 | 2 | Web research through a custom MCP server; only passages copied word for word are kept | Done |
 | 3 | One researcher per sub-question, in parallel, with a rate limit per model and a request budget per run | Done |
 | 4 | Your own PDFs as a second source, through a Self-RAG subgraph | Done |
-| 5 | Every claim checked against its cited passage; failed claims revised | In progress: the claim checker is built |
+| 5 | Every claim checked against its cited passage; failed claims revised | Done |
 | 6 | Human approval before release; runs survive a restart | Planned |
 | 7 | Preferences that carry over between runs | Planned |
 | 8 | REST API (FastAPI) | Planned |
