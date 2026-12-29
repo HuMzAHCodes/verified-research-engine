@@ -168,9 +168,23 @@ def test_a_long_chunk_is_cut_to_the_passage_limit():
 
     findings = document_findings(SUB_QUESTION, result, {}, max_passage_chars=100)
 
-    assert findings[0].passage == long_chunk.text[:100]
+    assert len(findings[0].passage) <= 100
+    assert findings[0].passage == (
+        "Northwind accounted for 60% of revenue. Northwind accounted for 60% of revenue. "
+        "Northwind accounted"
+    )
     # Without a stored file name, the title falls back to the document id.
     assert findings[0].title == "report, page 4"
+
+
+def test_a_cut_document_passage_ends_on_a_whole_word():
+    # Outside test review F-11: cutting mid-figure would let "$1.2" pass as "$1.25".
+    text = "Total revenue for the year was $1.25 billion, up from the year before."
+    result = answered(revised=True, evidence=[chunk(0, text, page=4)])
+
+    (finding,) = document_findings(SUB_QUESTION, result, {}, max_passage_chars=35)
+
+    assert finding.passage == "Total revenue for the year was"
 
 
 def test_file_names_come_from_the_store_and_fall_back_to_the_id(tmp_path):
