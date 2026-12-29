@@ -25,6 +25,8 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
+from langgraph.types import Overwrite
+
 from graph.document_store import DocumentNotStored, DocumentStore
 from graph.llm import ModelGateway
 from graph.nodes.document_researcher import file_names_by_document_id
@@ -89,8 +91,27 @@ async def planner_node(
     )
     sub_questions = assign_ids(checked_questions)
     # D-58: from here on, the run may send only what this plan can need.
-    fit_budget_to_plan(sub_questions)
-    return {"sub_questions": sub_questions}
+    planned_budget = fit_budget_to_plan(sub_questions)
+    update: dict[str, Any] = {"sub_questions": sub_questions}
+    # F-3: if this thread already holds state from a previous run, reset every per-run field.
+    prior_run_resets: dict[str, Any] = {
+        "findings": Overwrite([]),
+        "search_failures": Overwrite([]),
+        "draft": [],
+        "claim_verdicts": [],
+        "conflicts": [],
+        "approval": None,
+        "feedback": "",
+        "final_report": "",
+        "revise_count": 0,
+        "loop_stop_reason": "",
+    }
+    for key, reset_value in prior_run_resets.items():
+        if key in state:
+            update[key] = reset_value
+    if planned_budget is not None:
+        update["planned_budget"] = planned_budget
+    return update
 
 
 def ensure_documents_are_stored(document_store: DocumentStore, document_ids: list[str]) -> None:
