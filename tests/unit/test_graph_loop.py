@@ -21,7 +21,9 @@ import pytest
 
 from graph.report import render_brief
 from graph.supervisor import (
+    FIRST_DRAFT_STEPS,
     LANGGRAPH_DEFAULT_RECURSION_LIMIT,
+    STEPS_PER_REVISION_ROUND,
     build_graph,
     research_run_config,
     run_recursion_limit,
@@ -33,9 +35,17 @@ from tests.unit.test_claim_checks import FakeChecker
 
 TOPIC = "Due diligence on Symbotic"
 QUESTION = "What does Symbotic sell?"
-SUPPORTED = ClaimCheck(verdict="supported", quote="supported words", reason="Stated.")
+SUPPORTED = ClaimCheck(verdict="supported", quote="Main text of page 1", reason="Stated.")
 UNSUPPORTED = ClaimCheck(verdict="unsupported", quote="", reason="The passage does not say so.")
 FIRST_DRAFT = "Symbotic sells robots [Q1-F1]. It holds 90% of the market [Q1-F1]."
+
+
+@pytest.fixture(autouse=True)
+def graph_settings_as_designed(monkeypatch):
+    # Outside test review F-16: keep developer .env overrides from changing unit test counts.
+    monkeypatch.setattr(settings, "vre_max_model_calls_per_run", 200)
+    monkeypatch.setattr(settings, "vre_max_revisions", 3)
+    monkeypatch.setattr(settings, "vre_critic_concurrency", 3)
 
 
 def decision_model_with(*critic_replies: dict) -> ScriptedModel:
@@ -199,5 +209,34 @@ def test_each_run_is_given_the_step_limit(monkeypatch):
 
 @pytest.mark.parametrize("max_revisions", [0, 3, 10])
 def test_a_legitimate_run_always_fits_under_the_step_limit(max_revisions):
-    steps_needed = 5 + 2 * max_revisions
+    steps_needed = FIRST_DRAFT_STEPS + STEPS_PER_REVISION_ROUND * max_revisions
     assert steps_needed < run_recursion_limit(max_revisions)
+
+
+async def test_each_round_costs_the_steps_the_limit_assumes(make_gateway):
+    # Outside test review F-10: verify the step formula against a real graph run.
+    graph = build_graph(
+        make_gateway(
+            decision_model=decision_model_with(
+                claims(("Symbotic sells robots.", 1), ("Symbotic holds 90% of the market.", 2)),
+                claims(("Symbotic sells robots.", 1)),
+            ),
+            writer_model=writer_model_with("Symbotic sells robots [Q1-F1]."),
+        ),
+        FakeToolbox(
+            hits_by_query={QUESTION: [search_hit(1)]},
+            pages_by_url={web_page(1).url: web_page(1)},
+        ),
+        checker=FakeChecker(SUPPORTED, UNSUPPORTED, SUPPORTED),
+    )
+
+    steps = [
+        update
+        async for update in graph.astream(
+            {"topic": TOPIC, "document_ids": []},
+            config=research_run_config(TOPIC, uuid4()),
+            stream_mode="updates",
+        )
+    ]
+
+    assert len(steps) == FIRST_DRAFT_STEPS + STEPS_PER_REVISION_ROUND * 1
