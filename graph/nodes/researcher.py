@@ -42,7 +42,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from graph.extraction import extract_web_findings
-from graph.llm import ModelGateway
+from graph.llm import ModelGateway, restore_planned_budget
 from graph.mcp_client import SearchHit, Toolbox, ToolCallError, WebPage
 from graph.state import Finding, SubQuestion, WebResearchTask
 
@@ -105,6 +105,7 @@ async def web_researcher_node(
     if its search failed, one line saying why; the reducers append both.
     """
     sub_question = task["sub_question"]
+    restore_planned_budget(task.get("planned_budget"))
     research = await research_sub_question(sub_question, gateway, toolbox)
     search_failures = (
         [f"{sub_question.id}: {research.search_error}"] if research.search_error is not None else []
@@ -165,7 +166,11 @@ def unique_hits(sub_question: SubQuestion, hits: list[SearchHit]) -> list[Search
     kept_hits: list[SearchHit] = []
     seen_pages: set[str] = set()
     for hit in hits:
-        identity = page_identity(hit.url)
+        try:
+            identity = page_identity(hit.url)
+        except ValueError:
+            logger.info("%s: skipped malformed URL %r", sub_question.id, hit.url)
+            continue
         if identity in seen_pages:
             logger.info(
                 "%s: skipped %s (the same page as an earlier hit)", sub_question.id, hit.url
@@ -226,6 +231,7 @@ async def read_pages(
         *(toolbox.fetch(hit.url) for hit in hits), return_exceptions=True
     )
     readable_pages: list[WebPage] = []
+    seen_final_pages: set[str] = set()
     for hit, outcome in zip(hits, read_outcomes, strict=True):
         if isinstance(outcome, ToolCallError):
             logger.info("%s: skipped %s (%s)", sub_question.id, hit.url, outcome)
@@ -233,5 +239,18 @@ async def read_pages(
         if isinstance(outcome, BaseException):
             # SearchServerUnavailable, or a bug: never swallowed.
             raise outcome
+        try:
+            final_identity = page_identity(outcome.url)
+        except ValueError:
+            final_identity = outcome.url.strip()
+        if final_identity in seen_final_pages:
+            logger.info(
+                "%s: skipped %s (redirected to already fetched %s)",
+                sub_question.id,
+                hit.url,
+                outcome.url,
+            )
+            continue
+        seen_final_pages.add(final_identity)
         readable_pages.append(outcome)
     return readable_pages[:PAGES_PER_QUESTION]
