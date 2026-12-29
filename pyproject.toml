@@ -12,6 +12,7 @@ dependencies = [
     "langchain-groq>=1.2.1",
     "langchain-mistralai>=1.1.6",
     "langgraph>=1.2.15",
+    "langgraph-checkpoint-sqlite>=3.2.0",
     "langsmith>=0.14.9",
     "numpy>=2.5.4",
     "pydantic-settings>=2.16.0",
