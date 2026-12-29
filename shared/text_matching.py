@@ -13,6 +13,7 @@ never a copy of "$1.25 billion". find_copy returns the span of the original
 text, styled characters and all.
 """
 
+import re
 import unicodedata
 
 # CONCEPT: verbatim-extraction, D-35 and D-61. Characters that differ from
@@ -92,22 +93,40 @@ def normalise_for_matching(text: str) -> str:
     return normalised_with_positions(text)[0]
 
 
+def neutralise_tags(text: str, *tag_names: str) -> str:
+    """Turn XML-like tag openings for named tags (any case or spacing) into inert text."""
+    if not tag_names:
+        return text
+    joined = "|".join(re.escape(name) for name in tag_names)
+    return re.sub(rf"<\s*(/?\s*(?:{joined}))", r"&lt;\1", text, flags=re.IGNORECASE)
+
+
 def continues_the_word(text: str, inside: int, outside: int) -> bool:
     """True if text[outside] carries on the word or figure ending at text[inside].
 
-    "unprofitable" carries on "profitable"; "1.25", "1,250", "-5", and ".5"
-    carry on their digits.
+    "unprofitable" carries on "profitable"; "non-profitable", "can't", "5%",
+    "1.25", "1,250", "-5", and ".5" carry on their word or figure.
     """
     if not 0 <= outside < len(text):
         return False
     if text[inside].isalnum() and text[outside].isalnum():
         return True
     step = outside - inside
-    # A leading sign or leading decimal point before a digit belongs to the figure (F-2).
+    # A leading sign or decimal point before a digit, or '%' after a digit (F-2, F-5).
     if step == -1 and text[inside].isdigit() and text[outside] in "-+.":
         return True
-    # A decimal point or thousands separator between digits keeps a figure going.
+    if step == 1 and text[inside].isdigit() and text[outside] == "%":
+        return True
     after_separator = outside + step
+    # Hyphens and apostrophes inside compound words/contractions join across the boundary (F-5).
+    if (
+        text[inside].isalnum()
+        and text[outside] in ("-", "'")
+        and 0 <= after_separator < len(text)
+        and text[after_separator].isalnum()
+    ):
+        return True
+    # A decimal point or thousands separator between digits keeps a figure going.
     return (
         text[inside].isdigit()
         and text[outside] in ".,"
