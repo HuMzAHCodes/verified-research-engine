@@ -257,14 +257,24 @@ def route_to_researchers(state: Mapping[str, Any]) -> list[Send] | str:
     return branch_tasks or "research_check"
 
 
-def research_run_config(topic: str, run_id: UUID) -> RunnableConfig:
+def research_run_config(
+    topic: str,
+    run_id: UUID,
+    *,
+    thread_id: str | UUID | None = None,
+) -> RunnableConfig:
     """The config every research run is invoked with.
 
     CONCEPT: tracing-from-day-one. One brief is one LangSmith trace named
     research-run, tagged with the phase, with the topic in its metadata. The
     caller chooses run_id before the run, so the trace's link can be built
-    afterwards without searching for it. Phase 9 adds the job id here, which
-    makes job id, thread id, and trace id one identifier (D-3).
+    afterwards without searching for it.
+
+    CONCEPT: checkpointing-and-recovery (D-102). `configurable["thread_id"]`
+    defaults to `str(run_id)` on fresh runs (unifying trace id and thread id,
+    D-3). When resuming after a pause or crash, callers pass the original
+    `thread_id` alongside a new `run_id` so LangSmith records a distinct trace
+    on the same checkpoint thread.
 
     CONCEPT: shared-throttle, choice C (D-43). Each run gets a fresh
     ModelCallBudget under configurable. LangGraph passes the run's config to
@@ -286,6 +296,7 @@ def research_run_config(topic: str, run_id: UUID) -> RunnableConfig:
         "metadata": {"topic": topic},
         "recursion_limit": run_recursion_limit(settings.vre_max_revisions),
         "configurable": {
-            MODEL_CALL_BUDGET_KEY: ModelCallBudget(limit=settings.vre_max_model_calls_per_run)
+            "thread_id": str(thread_id or run_id),
+            MODEL_CALL_BUDGET_KEY: ModelCallBudget(limit=settings.vre_max_model_calls_per_run),
         },
     }
