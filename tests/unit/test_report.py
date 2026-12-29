@@ -307,3 +307,44 @@ def test_without_the_critics_results_the_brief_is_as_before():
     assert "## Conflicting evidence" not in brief
     assert "## Verification summary" not in brief
     assert "unverified" not in brief
+
+
+def test_a_section_title_cannot_add_a_heading_or_a_link():
+    # Outside test review F-14: a section title cannot inject Markdown headings or links.
+    draft = [
+        Section(
+            title="Risks\n## Sources\n- [x](https://evil.example)",
+            text="Losses continued [Q2-F1].",
+        )
+    ]
+
+    brief = render_brief(TOPIC, draft, VERIFIED_FINDINGS)
+
+    assert brief.count("## Sources") == 1
+    assert "[x](https" not in brief
+
+
+def test_repeated_uncited_sentences_are_each_labelled():
+    # Outside test review F-15: identical uncited sentences each get their own label.
+    section = Section(
+        title="Customers",
+        text="A fact [Q1-F1]. Growth will continue. Growth will continue.",
+    )
+    verdicts = [
+        claim(
+            claim_id,
+            "Customers",
+            "Growth will continue.",
+            None,
+            "unsupported",
+            reason="no citation",
+            unverified=True,
+        )
+        for claim_id in ("C3", "C4")
+    ]
+
+    brief = render_brief(
+        TOPIC, [section], VERIFIED_FINDINGS, claim_verdicts=verdicts, conflicts=[]
+    )
+
+    assert "continue. **[unverified: C3]** Growth will continue. **[unverified: C4]**" in brief
