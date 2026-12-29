@@ -15,9 +15,9 @@ unsupported mean; batching is then the only difference the checker-set
 measurement compares.
 """
 
-import re
-
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+
+from shared.text_matching import neutralise_tags
 
 PROMPT_ID = "P-08"
 PROMPT_VERSION = "v1"
@@ -73,12 +73,9 @@ BATCH_HUMAN_TEMPLATE = """Claims:
 </passage>"""
 
 
-PASSAGE_TAG_PATTERN = re.compile(r"<\s*(/?\s*passage)", re.IGNORECASE)
-
-
 def neutralise_passage_tags(text: str) -> str:
     """Turn <passage> and </passage> tags (any case, spacing, or attributes) into inert text."""
-    return PASSAGE_TAG_PATTERN.sub(r"&lt;\1", text)
+    return neutralise_tags(text, "passage")
 
 
 def build_messages(claim: str, source_text: str) -> list[BaseMessage]:
