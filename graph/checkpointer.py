@@ -29,6 +29,7 @@ ALLOWED_CHECKPOINT_MODELS = (
     ("graph.state", "ClaimVerdict"),
     ("graph.state", "Conflict"),
     ("graph.state", "Finding"),
+    ("graph.state", "Preferences"),
     ("graph.state", "Section"),
     ("graph.state", "SubQuestion"),
     ("graph.self_rag.state", "SelfRagResult"),
