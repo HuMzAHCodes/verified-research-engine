@@ -232,6 +232,11 @@ class Settings(BaseSettings):
         return self.vre_data_dir / "checkpoints.db"
 
     @property
+    def store_db_path(self) -> Path:
+        """SQLite file for LangGraph long-term preference store (phase 7, D-115)."""
+        return self.vre_data_dir / "store" / "preferences.db"
+
+    @property
     def embed_cache_dir(self) -> Path:
         """Folder for the local embedding model's files (local-embeddings, decision 2).
 
