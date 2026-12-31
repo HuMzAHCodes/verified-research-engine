@@ -19,8 +19,9 @@ revise_count, and loop_stop_reason (concept capped-revise-loop).
 
 import operator
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing_extensions import TypedDict
 
 # Where a sub-question is researched. Shared by the planner's schema and the
@@ -30,6 +31,47 @@ Route = Literal["document", "web", "both"]
 Verdict = Literal["supported", "partially_supported", "unsupported"]
 # Why the revise loop ended; empty while it may go on (D-79, D-83).
 LoopStopReason = Literal["", "all_supported", "cap_reached", "no_progress", "budget"]
+
+
+MAX_REPORT_FORMAT_CHARS = 2_000
+
+
+def normalise_source_domain(raw_source: str) -> str:
+    """Turn a user-entered domain or URL into lowercase bare host without leading www."""
+    value = raw_source.strip()
+    if not value:
+        return ""
+    if "://" in value:
+        host = urlsplit(value).hostname or ""
+    else:
+        host = value.split("/", 1)[0].split(":", 1)[0]
+    host = host.lower().strip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    return host
+
+
+class Preferences(BaseModel):
+    """Long-term user preferences loaded once at run start (D-111, DATABASE_SCHEMA.md)."""
+
+    report_format: str = ""
+    trusted_sources: list[str] = Field(default_factory=list)
+    blocked_sources: list[str] = Field(default_factory=list)
+    updated_at: str = ""
+
+    @field_validator("report_format")
+    @classmethod
+    def validate_report_format(cls, value: str) -> str:
+        stripped = value.strip()
+        if len(stripped) > MAX_REPORT_FORMAT_CHARS:
+            raise ValueError(f"report_format must be at most {MAX_REPORT_FORMAT_CHARS} characters")
+        return stripped
+
+    @field_validator("trusted_sources", "blocked_sources")
+    @classmethod
+    def normalise_domains(cls, values: list[str]) -> list[str]:
+        normalised = [normalise_source_domain(item) for item in values]
+        return list(dict.fromkeys(domain for domain in normalised if domain))
 
 
 class SubQuestion(BaseModel):
@@ -161,6 +203,7 @@ class RunState(TypedDict, total=False):
 
     topic: str
     document_ids: list[str]
+    preferences: Preferences
     sub_questions: list[SubQuestion]
     # CONCEPT: sequential-graph, reducer. operator.add appends each node's
     # list to the existing one instead of replacing it. A node must therefore
@@ -206,6 +249,8 @@ class WebResearchTask(TypedDict, total=False):
 
     sub_question: SubQuestion
     planned_budget: int | None
+    trusted_sources: list[str]
+    blocked_sources: list[str]
 
 
 class DocumentResearchTask(TypedDict, total=False):
