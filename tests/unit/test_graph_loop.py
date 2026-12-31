@@ -195,8 +195,8 @@ def test_the_step_limit_is_never_below_langgraphs_default():
 
 
 def test_the_step_limit_grows_with_the_cap():
-    # 5 steps for a first draft, 2 per round, a margin of 3.
-    assert run_recursion_limit(10) == 28
+    # 6 steps for a first draft, 2 per round, a margin of 3.
+    assert run_recursion_limit(10) == 29
 
 
 def test_each_run_is_given_the_step_limit(monkeypatch):
@@ -204,7 +204,7 @@ def test_each_run_is_given_the_step_limit(monkeypatch):
 
     run_config = research_run_config(TOPIC, uuid4())
 
-    assert run_config["recursion_limit"] == 28
+    assert run_config["recursion_limit"] == 29
 
 
 @pytest.mark.parametrize("max_revisions", [0, 3, 10])
