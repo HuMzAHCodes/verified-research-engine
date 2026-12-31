@@ -36,7 +36,7 @@ FakeToolbox and ScriptedModel.
 import asyncio
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
@@ -44,7 +44,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from graph.extraction import extract_web_findings
 from graph.llm import ModelGateway, restore_planned_budget
 from graph.mcp_client import SearchHit, Toolbox, ToolCallError, WebPage
-from graph.state import Finding, SubQuestion, WebResearchTask
+from graph.state import Finding, SubQuestion, WebResearchTask, normalise_source_domain
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,13 @@ async def web_researcher_node(
     """
     sub_question = task["sub_question"]
     restore_planned_budget(task.get("planned_budget"))
-    research = await research_sub_question(sub_question, gateway, toolbox)
+    research = await research_sub_question(
+        sub_question,
+        gateway,
+        toolbox,
+        trusted_sources=task.get("trusted_sources", ()),
+        blocked_sources=task.get("blocked_sources", ()),
+    )
     search_failures = (
         [f"{sub_question.id}: {research.search_error}"] if research.search_error is not None else []
     )
@@ -181,8 +187,63 @@ def unique_hits(sub_question: SubQuestion, hits: list[SearchHit]) -> list[Search
     return kept_hits
 
 
+def host_of_url(url: str) -> str:
+    """Bare lowercase host (no leading www.) for domain preference matching (D-113)."""
+    try:
+        hostname = urlsplit(url.strip()).hostname or ""
+    except ValueError:
+        return ""
+    return normalise_source_domain(hostname)
+
+
+def matching_domain(host: str, rules: Iterable[str]) -> str | None:
+    """Return the first matching domain rule (exact or subdomain), or None."""
+    if not host:
+        return None
+    for rule in rules:
+        if host == rule or host.endswith(f".{rule}"):
+            return rule
+    return None
+
+
+def apply_source_preferences(
+    sub_question: SubQuestion,
+    hits: list[SearchHit],
+    *,
+    trusted_sources: Iterable[str] = (),
+    blocked_sources: Iterable[str] = (),
+) -> list[SearchHit]:
+    """Drop blocked domains before fetch and stable-sort trusted domains first (D-113)."""
+    blocked_rules = tuple(
+        domain for item in blocked_sources if (domain := normalise_source_domain(item))
+    )
+    trusted_rules = tuple(
+        domain for item in trusted_sources if (domain := normalise_source_domain(item))
+    )
+    allowed_hits: list[SearchHit] = []
+    for hit in hits:
+        matched_blocked = matching_domain(host_of_url(hit.url), blocked_rules)
+        if matched_blocked is not None:
+            logger.info(
+                "%s: skipped %s (blocked source %s)", sub_question.id, hit.url, matched_blocked
+            )
+            continue
+        allowed_hits.append(hit)
+    if not trusted_rules:
+        return allowed_hits
+    return sorted(
+        allowed_hits,
+        key=lambda hit: matching_domain(host_of_url(hit.url), trusted_rules) is None,
+    )
+
+
 async def research_sub_question(
-    sub_question: SubQuestion, gateway: ModelGateway, toolbox: Toolbox
+    sub_question: SubQuestion,
+    gateway: ModelGateway,
+    toolbox: Toolbox,
+    *,
+    trusted_sources: Iterable[str] = (),
+    blocked_sources: Iterable[str] = (),
 ) -> SubQuestionResearch:
     """Search, read, extract: the checked findings for one sub-question.
 
@@ -200,8 +261,11 @@ async def research_sub_question(
         search_error = str(error)
         hits = []
     hits = unique_hits(sub_question, hits)
+    hits = apply_source_preferences(
+        sub_question, hits, trusted_sources=trusted_sources, blocked_sources=blocked_sources
+    )
     searched_at = time.perf_counter()
-    pages = await read_pages(sub_question, hits, toolbox)
+    pages = await read_pages(sub_question, hits, toolbox, blocked_sources=blocked_sources)
     read_at = time.perf_counter()
     # With no pages, extraction returns one found=False finding and makes no call.
     extraction = await extract_web_findings(gateway, sub_question, pages)
@@ -218,7 +282,11 @@ async def research_sub_question(
 
 
 async def read_pages(
-    sub_question: SubQuestion, hits: list[SearchHit], toolbox: Toolbox
+    sub_question: SubQuestion,
+    hits: list[SearchHit],
+    toolbox: Toolbox,
+    *,
+    blocked_sources: Iterable[str] = (),
 ) -> list[WebPage]:
     """Read every hit at once and keep the first readable ones, in rank order (D-38).
 
@@ -227,6 +295,9 @@ async def read_pages(
     Keeping search-rank order, not the order the reads finish, gives the same
     pages a one-at-a-time loop would, whatever the network timing.
     """
+    blocked_rules = tuple(
+        domain for item in blocked_sources if (domain := normalise_source_domain(item))
+    )
     read_outcomes = await asyncio.gather(
         *(toolbox.fetch(hit.url) for hit in hits), return_exceptions=True
     )
@@ -239,6 +310,15 @@ async def read_pages(
         if isinstance(outcome, BaseException):
             # SearchServerUnavailable, or a bug: never swallowed.
             raise outcome
+        matched_blocked = matching_domain(host_of_url(outcome.url), blocked_rules)
+        if matched_blocked is not None:
+            logger.info(
+                "%s: skipped %s (redirected to blocked source %s)",
+                sub_question.id,
+                hit.url,
+                matched_blocked,
+            )
+            continue
         try:
             final_identity = page_identity(outcome.url)
         except ValueError:
