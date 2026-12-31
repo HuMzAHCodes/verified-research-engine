@@ -84,9 +84,11 @@ from graph.nodes.critic import critic_node
 from graph.nodes.document_researcher import DOCUMENT_ROUTES, document_researcher_node
 from graph.nodes.finalize import finalize_node
 from graph.nodes.human_approval import human_approval_node
+from graph.nodes.load_preferences import load_preferences_node
 from graph.nodes.planner import planner_node
 from graph.nodes.researcher import WEB_ROUTES, research_check_node, web_researcher_node
 from graph.nodes.writer import writer_node
+from graph.preferences import PreferenceStore
 from graph.retrieval import HybridRetriever
 from graph.routing import (
     APPROVED,
@@ -102,18 +104,18 @@ from settings import settings
 
 # CONCEPT: tracing-from-day-one. Tag on every run's root trace; updated when a
 # phase changes the graph, so traces from different phases can be told apart.
-PHASE_TAG = "phase-6"
+PHASE_TAG = "phase-7"
 
 logger = logging.getLogger(__name__)
 
 # CONCEPT: conditional-routing, decision 5 (D-91). LangGraph stops a run that
 # takes more steps than recursion_limit. A first draft takes these steps
-# (planner, the research fan-out, research_check, writer, critic); each
-# revision round adds two (writer, critic); the margin covers what a later
-# phase adds before it updates this. The limit is never below LangGraph's own
-# default: the Self-RAG subgraph inherits the run's config, limit included,
+# (load_preferences, planner, the research fan-out, research_check, writer,
+# critic); each revision round adds two (writer, critic); the margin covers what
+# a later phase adds before it updates this. The limit is never below LangGraph's
+# own default: the Self-RAG subgraph inherits the run's config, limit included,
 # and its own loops were sized against that default.
-FIRST_DRAFT_STEPS = 5
+FIRST_DRAFT_STEPS = 6
 STEPS_PER_REVISION_ROUND = 2
 STEP_MARGIN = 3
 LANGGRAPH_DEFAULT_RECURSION_LIMIT = 25
@@ -134,6 +136,7 @@ def build_graph(
     document_store: DocumentStore | None = None,
     checker: ClaimCheckerLike | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
+    preference_store: PreferenceStore | None = None,
 ) -> CompiledStateGraph:
     """Wire the nodes in order and compile the graph.
 
@@ -149,6 +152,10 @@ def build_graph(
     self_rag_graph = build_self_rag_graph(gateway, HybridRetriever(store, gateway))
 
     graph_builder = StateGraph(RunState)
+    graph_builder.add_node(
+        "load_preferences",
+        partial(load_preferences_node, preference_store=preference_store),
+    )
     graph_builder.add_node(
         "planner",
         partial(
@@ -169,7 +176,8 @@ def build_graph(
     graph_builder.add_node("research_check", research_check_node)
     graph_builder.add_node("writer", partial(writer_node, gateway=gateway))
 
-    graph_builder.add_edge(START, "planner")
+    graph_builder.add_edge(START, "load_preferences")
+    graph_builder.add_edge("load_preferences", "planner")
     # CONCEPT: parallel-fan-out. A conditional edge whose function returns
     # Send objects. The list names every node the function may route to, so
     # LangGraph can draw the graph and check the names when it compiles.
@@ -246,11 +254,22 @@ def route_to_researchers(state: Mapping[str, Any]) -> list[Send] | str:
     budget_extra = (
         {"planned_budget": state["planned_budget"]} if "planned_budget" in state else {}
     )
+    preferences = state.get("preferences")
+    trusted_sources = list(getattr(preferences, "trusted_sources", ()) or ())
+    blocked_sources = list(getattr(preferences, "blocked_sources", ()) or ())
+    source_extra: dict[str, Any] = {}
+    if trusted_sources:
+        source_extra["trusted_sources"] = trusted_sources
+    if blocked_sources:
+        source_extra["blocked_sources"] = blocked_sources
     branch_tasks: list[Send] = []
     for sub_question in state["sub_questions"]:
         if sub_question.route in WEB_ROUTES:
             branch_tasks.append(
-                Send("web_researcher", {"sub_question": sub_question, **budget_extra})
+                Send(
+                    "web_researcher",
+                    {"sub_question": sub_question, **budget_extra, **source_extra},
+                )
             )
         if sub_question.route in DOCUMENT_ROUTES:
             branch_tasks.append(
