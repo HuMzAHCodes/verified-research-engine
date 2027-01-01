@@ -69,9 +69,10 @@ def neutralise_page_tags(page_text: str) -> str:
 
 
 def page_block(page: WebPage) -> str:
-    """One page, framed as data. A quote in the url would end the attribute early."""
+    """One page, framed as data. Encode quotes and angle brackets so urls cannot close the tag."""
+    safe_url = page.url.replace('"', "%22").replace("<", "%3C").replace(">", "%3E")
     return PAGE_TEMPLATE.format(
-        url=page.url.replace('"', "%22"),
+        url=safe_url,
         text=neutralise_page_tags(page.text),
     )
 
