@@ -199,9 +199,13 @@ class DocumentStore:
         for document_file in sorted(self.vectors_dir.glob(f"*/{DOCUMENT_FILE_NAME}")):
             if document_file.parent.name.startswith(UNFINISHED_SAVE_PREFIX):
                 continue
-            stored_document = StoredDocument.model_validate_json(
-                document_file.read_text(encoding="utf-8")
-            )
+            try:
+                stored_document = StoredDocument.model_validate_json(
+                    document_file.read_text(encoding="utf-8")
+                )
+            except (ValueError, OSError) as error:
+                logger.warning("skipping unreadable stored document %s: %s", document_file, error)
+                continue
             if (
                 stored_document.fingerprint == fingerprint
                 and stored_document.embedding_model == self.embedding_model
