@@ -216,16 +216,24 @@ def section_heading(title: str) -> str:
     return escape_markdown(" ".join(title.split()))
 
 
-# Line-leading ATX headings and Markdown links/images inside a drafted section body (F-12).
+# Line-leading ATX/Setext headings, links/images, HTML/autolinks, ref links (F-12).
 SECTION_HEADING_LINE_PATTERN = re.compile(r"(?m)^([ \t]*)(#+)")
+SECTION_SETEXT_LINE_PATTERN = re.compile(r"(?m)^([ \t]*)(={2,}|-{2,})([ \t]*)$")
+SECTION_REF_LINK_PATTERN = re.compile(r"(?m)^([ \t]*)\[([^\]]+)\]:")
 SECTION_IMAGE_PATTERN = re.compile(r"!\[([^\]]*)\]\([^)]*\)")
 SECTION_LINK_PATTERN = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+BUDGET_NO_CONFLICTS_SENTENCE = (
+    "Conflict check did not run because the run stopped at its request budget."
+)
 
 
 def sanitise_section_text(text: str) -> str:
-    """Keep section prose and [Q1-F1] markers, stripping injected headings and links (F-12)."""
+    """Keep prose and [Q1-F1] markers, stripping injected headings, HTML, and links (F-12)."""
     cleaned = SECTION_IMAGE_PATTERN.sub(r"\1", text)
     cleaned = SECTION_LINK_PATTERN.sub(r"[\1]", cleaned)
+    cleaned = cleaned.replace("<", "&lt;")
+    cleaned = SECTION_REF_LINK_PATTERN.sub(r"\1\\[\2]:", cleaned)
+    cleaned = SECTION_SETEXT_LINE_PATTERN.sub(r"\1\\\2\3", cleaned)
     return SECTION_HEADING_LINE_PATTERN.sub(
         lambda match: f"{match.group(1)}\\{match.group(2)}", cleaned
     )
@@ -244,13 +252,18 @@ def render_brief(
     """The brief as Markdown: title, sections, then, once the critic has run,
     conflicting evidence; then sources; then the verification summary last."""
     verified = claim_verdicts is not None
-    brief_lines = [f"# {topic}", ""]
+    brief_lines = [f"# {section_heading(topic)}", ""]
     for section in draft:
         section_text = labelled_section_text(section, claim_verdicts) if verified else section.text
         section_text = sanitise_section_text(section_text)
         brief_lines += [f"## {section_heading(section.title)}", "", section_text.strip(), ""]
     if verified:
-        brief_lines += ["## Conflicting evidence", "", *conflict_lines(conflicts or []), ""]
+        conflicts_body = (
+            [BUDGET_NO_CONFLICTS_SENTENCE]
+            if conflicts is None and loop_stop_reason == "budget"
+            else conflict_lines(conflicts or [])
+        )
+        brief_lines += ["## Conflicting evidence", "", *conflicts_body, ""]
 
     findings_by_id = {finding.id: finding for finding in findings}
     cited_findings = [
