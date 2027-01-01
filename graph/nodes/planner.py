@@ -99,7 +99,7 @@ async def planner_node(
         "search_failures": Overwrite([]),
         "draft": [],
         "claim_verdicts": [],
-        "conflicts": [],
+        "conflicts": None,
         "approval": None,
         "feedback": "",
         "final_report": "",
