@@ -40,7 +40,7 @@ from graph.citation_checker_client import (
 from graph.run_budget import spend_check_request
 from graph.state import Finding, Verdict
 from shared.claim_check import MAX_CLAIM_CHARS, PASSING_VERDICT, ClaimCheck
-from shared.text_matching import occurs_in
+from shared.text_matching import occurs_in, quote_is_substantive
 
 logger = logging.getLogger(__name__)
 
@@ -121,9 +121,9 @@ def outcome_from_check(claim_check: ClaimCheck, passages: list[str]) -> CheckOut
     from a remote or faulty server is never accepted; for two passages, a quote
     that exists only across the join also fails here.
     """
-    if (
-        claim_check.verdict == PASSING_VERDICT
-        and not any(occurs_in(claim_check.quote, passage) for passage in passages)
+    if claim_check.verdict == PASSING_VERDICT and (
+        not quote_is_substantive(claim_check.quote)
+        or not any(occurs_in(claim_check.quote, passage) for passage in passages)
     ):
         return CheckOutcome(verdict="unsupported", reason=QUOTE_NOT_FOUND_REASON)
     return CheckOutcome(
