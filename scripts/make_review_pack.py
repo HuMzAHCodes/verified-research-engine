@@ -210,6 +210,7 @@ REVIEW_AREAS = (
             "tests/unit/test_human_approval.py",
             "tests/unit/test_graph_approval.py",
             "tests/unit/test_phase6_review.py",
+            "tests/unit/test_phase7_review.py",
             "tests/unit/test_preferences.py",
         ),
     ),
