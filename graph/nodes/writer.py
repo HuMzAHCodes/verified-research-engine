@@ -338,7 +338,7 @@ def with_unique_titles(sections: list[OutlineSection]) -> list[OutlineSection]:
 ANY_CITATION_BRACKET_PATTERN = re.compile(
     r"\s?(?:\[|\u3010)([^\]\u3011]+?)(?:\]|\u3011)"
 )
-CITATION_ID_PART = re.compile(r"^[A-Za-z0-9]+[-–—\u2010-\u2015\u2212][A-Za-z0-9-]+$")
+CITATION_ID_PART = re.compile(r"^Q\d+[-–—\u2010-\u2015\u2212][A-Za-z0-9-]+$")
 FINDING_DASH_NORMALISER = str.maketrans(
     {
         "\u2010": "-",
