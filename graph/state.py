@@ -36,19 +36,35 @@ LoopStopReason = Literal["", "all_supported", "cap_reached", "no_progress", "bud
 MAX_REPORT_FORMAT_CHARS = 2_000
 
 
-def normalise_source_domain(raw_source: str) -> str:
-    """Turn a user-entered domain or URL into lowercase bare host without leading www."""
+def normalise_source_domain(raw_source: str, *, strict: bool = False) -> str:
+    """Turn a user-entered domain or URL into lowercase bare ASCII host without leading www."""
     value = raw_source.strip()
     if not value:
         return ""
-    if "://" in value:
-        host = urlsplit(value).hostname or ""
-    else:
-        host = value.split("/", 1)[0].split(":", 1)[0]
+    if any(character.isspace() for character in value):
+        if strict:
+            raise ValueError(f"invalid source domain {raw_source!r}: whitespace is not allowed")
+        return ""
+    candidate = value if "://" in value or value.startswith("//") else f"//{value}"
+    try:
+        host = urlsplit(candidate).hostname or ""
+    except ValueError as error:
+        if strict:
+            raise ValueError(f"invalid source domain {raw_source!r}: {error}") from error
+        return ""
     host = host.lower().strip(".")
     if host.startswith("www."):
         host = host[4:]
-    return host
+    if not host or "*" in host:
+        if strict:
+            raise ValueError(f"invalid source domain {raw_source!r}")
+        return ""
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError as error:
+        if strict:
+            raise ValueError(f"invalid source domain {raw_source!r}: {error}") from error
+        return ""
 
 
 class Preferences(BaseModel):
@@ -70,7 +86,7 @@ class Preferences(BaseModel):
     @field_validator("trusted_sources", "blocked_sources")
     @classmethod
     def normalise_domains(cls, values: list[str]) -> list[str]:
-        normalised = [normalise_source_domain(item) for item in values]
+        normalised = [normalise_source_domain(item, strict=True) for item in values]
         return list(dict.fromkeys(domain for domain in normalised if domain))
 
 
@@ -225,7 +241,7 @@ class RunState(TypedDict, total=False):
     # current draft each round, the verdicts of sections not revised carried
     # into the new list (D-83); conflicts is set in round 0 only (D-85).
     claim_verdicts: list[ClaimVerdict]
-    conflicts: list[Conflict]
+    conflicts: list[Conflict] | None
     # Revision rounds so far: raised by one each time the critic sends failed
     # claims back to the writer; capped by MAX_CLAIM_REVISIONS (FR-VER-06).
     revise_count: int
