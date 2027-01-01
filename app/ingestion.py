@@ -14,6 +14,7 @@ notebook and the live check call it directly (D-44). The service uses the
 graph's gateway and store, never the reverse (choice C).
 """
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -211,6 +212,7 @@ class IngestionService:
         self.store = store
         # The server's address, or in tests the server object itself.
         self.pdf_parser_server = pdf_parser_server or settings.vre_pdf_parser_mcp_url
+        self._fingerprint_locks: dict[str, asyncio.Lock] = {}
 
     @traceable(
         run_type="chain",
@@ -228,48 +230,56 @@ class IngestionService:
         """
         started_at = time.perf_counter()
         pdf_path = Path(pdf_path)
-        self.store.remove_unfinished_saves()
         if not pdf_path.is_file():
             raise IngestionError(f"{pdf_path}: no such file")
 
         fingerprint = file_fingerprint(pdf_path)
-        stored_document = self.store.find_by_fingerprint(fingerprint)
-        if stored_document is not None:
-            logger.info(
-                "%s: already stored as %s; nothing embedded",
-                pdf_path.name,
-                stored_document.document_id,
-            )
-            return IngestionResult(stored_document, True, time.perf_counter() - started_at)
+        fingerprint_lock = self._fingerprint_locks.setdefault(fingerprint, asyncio.Lock())
+        async with fingerprint_lock:
+            self.store.remove_unfinished_saves()
+            stored_document = self.store.find_by_fingerprint(fingerprint)
+            if stored_document is not None:
+                logger.info(
+                    "%s: already stored as %s; nothing embedded",
+                    pdf_path.name,
+                    stored_document.document_id,
+                )
+                return IngestionResult(stored_document, True, time.perf_counter() - started_at)
 
-        # A new id for every new document, never derived from the file name,
-        # so two files with the same name never collide.
-        document_id = uuid.uuid4().hex
-        try:
-            page_texts = await self.read_pages(pdf_path, document_id)
-            stored_chunks = build_chunks(document_id, page_texts)
-            vectors = await self.gateway.embed(
-                [stored_chunk.text for stored_chunk in stored_chunks],
-                prompt_id=f"INGEST:{document_id}",
-            )
-            stored_document = StoredDocument(
-                document_id=document_id,
-                file_name=pdf_path.name,
-                fingerprint=fingerprint,
-                page_count=len(page_texts),
-                chunk_count=len(stored_chunks),
-                embedding_model=settings.vre_embed_model,
-            )
-            self.store.save(stored_document, stored_chunks, vectors)
-        except ScannedPdfRefused:
-            raise
-        # OSError / RuntimeError: the store's write itself failed (a full disk, a
-        # locked folder, or FAISS's C++ I/O error, F-13); its all-or-nothing
-        # save has already removed the partial folder (F-16).
-        except (PdfParserError, ModelCallError, DocumentStoreError, OSError, RuntimeError) as error:
-            raise IngestionError(
-                f"{pdf_path.name}: ingestion stopped and nothing was stored: {error}"
-            ) from error
+            # A new id for every new document, never derived from the file name,
+            # so two files with the same name never collide.
+            document_id = uuid.uuid4().hex
+            try:
+                page_texts = await self.read_pages(pdf_path, document_id)
+                stored_chunks = build_chunks(document_id, page_texts)
+                vectors = await self.gateway.embed(
+                    [stored_chunk.text for stored_chunk in stored_chunks],
+                    prompt_id=f"INGEST:{document_id}",
+                )
+                stored_document = StoredDocument(
+                    document_id=document_id,
+                    file_name=pdf_path.name,
+                    fingerprint=fingerprint,
+                    page_count=len(page_texts),
+                    chunk_count=len(stored_chunks),
+                    embedding_model=settings.vre_embed_model,
+                )
+                self.store.save(stored_document, stored_chunks, vectors)
+            except ScannedPdfRefused:
+                raise
+            # OSError / RuntimeError: the store's write itself failed (a full disk, a
+            # locked folder, or FAISS's C++ I/O error, F-13); its all-or-nothing
+            # save has already removed the partial folder (F-16).
+            except (
+                PdfParserError,
+                ModelCallError,
+                DocumentStoreError,
+                OSError,
+                RuntimeError,
+            ) as error:
+                raise IngestionError(
+                    f"{pdf_path.name}: ingestion stopped and nothing was stored: {error}"
+                ) from error
 
         seconds = time.perf_counter() - started_at
         logger.info(
