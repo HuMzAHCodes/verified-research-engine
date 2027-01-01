@@ -1,4 +1,4 @@
-"""FastAPI application factory, unified error handlers, and liveness check (D-118 to D-120).
+"""FastAPI application factory, unified error handlers, and liveness check (D-118 to D-121).
 
 CONCEPT: fastapi-basics. Exposes create_app() (and module-level app for
 uvicorn) with OpenAPI metadata matching openapi.yaml, uniform ErrorResponse
@@ -15,34 +15,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.errors import ApiError, ErrorBody, ErrorResponse
+from app.routers.research import JobReader
+from app.routers.research import router as research_router
+
 logger = logging.getLogger(__name__)
 
 API_TITLE = "Verified Research Engine API"
 API_DESCRIPTION = "Research briefs with claim-level citation checks and a human approval gate."
 API_VERSION = "0.1.0"
-
-
-class ApiError(Exception):
-    """Application error mapped directly to the API's ErrorResponse envelope."""
-
-    def __init__(self, status_code: int, code: str, message: str) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-        self.code = code
-        self.message = message
-
-
-class ErrorBody(BaseModel):
-    """Uniform error detail payload matching openapi.yaml ErrorBody."""
-
-    code: str
-    message: str
-
-
-class ErrorResponse(BaseModel):
-    """Top-level error wrapper matching openapi.yaml ErrorResponse."""
-
-    detail: ErrorBody
 
 
 class Health(BaseModel):
@@ -102,7 +83,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         return error_json_response(500, "internal_error", "An unexpected error occurred.")
 
 
-def create_app() -> FastAPI:
+def create_app(*, job_reader: JobReader | None = None) -> FastAPI:
     """Build and configure an isolated FastAPI application instance (D-118)."""
     application = FastAPI(
         title=API_TITLE,
@@ -110,7 +91,9 @@ def create_app() -> FastAPI:
         version=API_VERSION,
         responses={422: {"model": ErrorResponse}},
     )
+    application.state.job_reader = job_reader
     register_exception_handlers(application)
+    application.include_router(research_router)
 
     @application.get("/health", tags=["service"], summary="Liveness check", response_model=Health)
     async def health() -> Health:
