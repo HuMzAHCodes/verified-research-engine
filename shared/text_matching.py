@@ -159,3 +159,12 @@ def find_copy(passage: str, page_text: str) -> tuple[int, int] | None:
 def occurs_in(passage: str, page_text: str) -> bool:
     """True if the passage is a word-for-word copy of whole words of the page (D-35, D-61)."""
     return find_copy(passage, page_text) is not None
+
+
+MIN_SUBSTANTIVE_QUOTE_WORDS = 2
+
+
+def quote_is_substantive(quote: str, min_words: int = MIN_SUBSTANTIVE_QUOTE_WORDS) -> bool:
+    """True when a quote has enough words to support a claim rather than one stopword."""
+    words = re.findall(r"[^\W_]+", normalise_for_matching(quote))
+    return len(words) >= min_words
