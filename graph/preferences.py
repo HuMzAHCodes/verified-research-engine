@@ -39,7 +39,8 @@ class PreferenceStore:
         self, preferences: Preferences, user_id: str = DEFAULT_USER_KEY
     ) -> Preferences:
         """Persist validated preferences with a UTC ISO-8601 updated_at timestamp."""
-        stamped = preferences.model_copy(
+        validated = Preferences.model_validate(preferences.model_dump())
+        stamped = validated.model_copy(
             update={"updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         )
         await self.store.aput(PREFERENCES_NAMESPACE, user_id, stamped.model_dump())
