@@ -31,6 +31,11 @@ SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 HAS_WORDS = re.compile(r"[^\W_]")
 # Pure gap disclosure requested by P-06 when gathered findings lack an item (F-7).
 GAP_DISCLOSURE_PATTERN = re.compile(r"^the research did not find [^.;!\n]+[.!]?$", re.IGNORECASE)
+GAP_DISCLOSURE_CONTINUATION = re.compile(
+    r"(?:,\s*(?:and|but|or|so|yet|while|though|although|however)\b"
+    r"|\b(?:but|however|although|while|yet|whereas)\b)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -59,12 +64,19 @@ def ids_in_marker(marker_body: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(part.strip() for part in marker_body.split(",") if part.strip()))
 
 
+def is_pure_gap_disclosure(sentence: str) -> bool:
+    """True only for standalone gap disclosures, never sentences adding a joined claim."""
+    return bool(GAP_DISCLOSURE_PATTERN.match(sentence)) and not bool(
+        GAP_DISCLOSURE_CONTINUATION.search(sentence)
+    )
+
+
 def uncited_sentences_in(text: str) -> list[str]:
     """The sentences of uncited text, leaving out stray punctuation and pure gap disclosures."""
     return [
         sentence.strip()
         for sentence in SENTENCE_END.split(text.strip())
-        if HAS_WORDS.search(sentence) and not GAP_DISCLOSURE_PATTERN.match(sentence.strip())
+        if HAS_WORDS.search(sentence) and not is_pure_gap_disclosure(sentence.strip())
     ]
 
 
