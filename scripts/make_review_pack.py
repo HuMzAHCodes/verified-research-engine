@@ -198,6 +198,22 @@ REVIEW_AREAS = (
         ),
     ),
     ReviewArea(
+        "persistence",
+        "human approval, checkpointing, and long-term preferences",
+        (
+            "graph/checkpointer.py",
+            "graph/preferences.py",
+            "graph/nodes/human_approval.py",
+            "graph/nodes/finalize.py",
+            "graph/nodes/load_preferences.py",
+            "tests/unit/test_checkpointer.py",
+            "tests/unit/test_human_approval.py",
+            "tests/unit/test_graph_approval.py",
+            "tests/unit/test_phase6_review.py",
+            "tests/unit/test_preferences.py",
+        ),
+    ),
+    ReviewArea(
         "core",
         "core: settings, the model gateway and its limits, secrets, tooling",
         ("*",),
