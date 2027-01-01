@@ -280,6 +280,10 @@ def test_code_goes_to_the_same_part_as_its_tests():
     assert area_of("tests/unit/test_claim_checks.py") == "verification"
     assert area_of("tests/live/test_checker_batch_live.py") == "verification"
     assert area_of("tests/unit/test_graph_loop.py") == "graph"
+    assert area_of("graph/preferences.py") == "persistence"
+    assert area_of("tests/unit/test_preferences.py") == "persistence"
+    assert area_of("graph/nodes/human_approval.py") == "persistence"
+    assert area_of("tests/unit/test_checkpointer.py") == "persistence"
     # Anything no area names goes to the last one.
     assert area_of("graph/llm.py") == "core"
     assert area_of("graph/a_new_module.py") == "core"
