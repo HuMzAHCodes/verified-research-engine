@@ -2,7 +2,7 @@
 
 Verified Research Engine (VRE) writes sourced research briefs. You give it a topic, and optionally your own PDF documents; it splits the topic into questions, answers each one from public web pages, your documents, or both, and writes a brief in which every factual sentence cites a passage copied word for word from the page it came from.
 
-> **Status: in development. Phase 6 of 12 is complete.** Every claim is checked against its cited passage by `citation-checker-mcp`, every superstep is checkpointed in SQLite (`data/checkpoints.db` via `AsyncSqliteSaver`), and no brief becomes `final_report` until a human reviewer approves it (`human_approval` -> `finalize`, or rejects with feedback into `P-06` and re-verification). The REST API, background jobs, and observability arrive in later phases (see [Roadmap](#roadmap)).
+> **Status: in development. Phase 7 of 12 is complete.** Every claim is checked against its cited passage by `citation-checker-mcp`, every superstep is checkpointed in SQLite (`data/checkpoints.db` via `AsyncSqliteSaver`), saved run defaults (`report_format`, `trusted_sources`, `blocked_sources`) carry across runs in SQLite (`data/store/preferences.db` via `AsyncSqliteStore`), and no brief becomes `final_report` until a human reviewer approves it (`human_approval` -> `finalize`, or rejects with feedback into `P-06` and re-verification). The REST API, background jobs, and observability arrive in later phases (see [Roadmap](#roadmap)).
 
 When finished, VRE will differ from a general AI report writer in three ways:
 
@@ -16,6 +16,7 @@ The same topic, at the end of each phase, so the two can be compared:
 
 | Brief | What it shows |
 | --- | --- |
+| [Phase 7: preference-driven brief on Symbotic](notebooks/phase_07_brief.md) | Loaded `report_format`, `trusted_sources`, and `blocked_sources` from `data/store/preferences.db`, structured into 4 requested sections, verified `35/38` claims across `3` rounds (`142` requests), and isolated mid-run preference edits while paused in `data/checkpoints.db` |
 | [Phase 6: verified, human-approved brief on Symbotic](notebooks/phase_06_brief.md) | Paused at `human_approval` in `data/checkpoints.db`, reopened checkpointer & rejected with feedback (`P-06` updated all 5 sections -> critic verified 37/44 claims across 2 rounds, `no_progress`), reopened again & approved -> `finalize`; 298 requests (`0` schema retries) |
 | [Phase 5: verified brief on Symbotic, with its annual report](notebooks/phase_05_brief.md) | Every claim checked against its cited passage by `citation-checker-mcp`: 28 -> 24 claims (21/28 -> 24/24 supported after 1 revision round, `all_supported`), 83 of 83 allowed requests, 410.0 s |
 | [Phase 4: due diligence on Symbotic, with its annual report](notebooks/phase_04_brief.md) | Three sub-questions answered from the annual report, two from the web, one from both: 9 web and 7 document findings, the document ones cited by page; 35 model requests of a budget of 118 sized to the plan; 42.5 s |
@@ -23,9 +24,9 @@ The same topic, at the end of each phase, so the two can be compared:
 | [Phase 2: the same topic](notebooks/phase_02_brief.md) | Passages chosen from pages the system read, each checked to be on its page; sub-questions researched one after another |
 | [Phase 1: the same topic](notebooks/phase_01_brief.md) | Passages were the snippets a search engine returned, some only loosely related to the question |
 
-Each brief's header lists the prompt versions, the models, and the run numbers that produced it. [`notebooks/phase_06.ipynb`](notebooks/phase_06.ipynb) runs the full approval-gated and SQLite-checkpointed graph across three `open_checkpointer()` sessions on the annual report and compares Phases 1 to 6.
+Each brief's header lists the prompt versions, the models, and the run numbers that produced it. [`notebooks/phase_07.ipynb`](notebooks/phase_07.ipynb) runs the preference-backed, approval-gated graph with `open_preference_store()` and `open_checkpointer()` on the annual report and verifies mid-run preference isolation.
 
-## How it works (Phase 6)
+## How it works (Phase 7)
 
 **Once per document (ingestion):**
 
@@ -45,12 +46,16 @@ A file already stored is recognised by its fingerprint and not embedded again, u
 topic (+ your stored documents)
   |
   v
+load_preferences     reads default `report_format`, `trusted_sources`, and `blocked_sources`
+  |                  from `data/store/preferences.db` once into run state (isolated from later edits)
+  v
 planner              one model call: up to 6 sub-questions, each routed to web, document, or both;
   |                  the run's request budget is then sized to this plan
   |
   |  one branch per sub-question and source, all running at the same time
   v
-web_researcher       web_search -> 5 results, the same page under two addresses read once
+web_researcher       web_search -> 5 results (blocked domains dropped before fetch and after redirect,
+  |                  trusted domains prioritised first); same page under two addresses read once;
   |                  fetch_page -> first 3 readable pages; P-02 proposes passages;
   |                  a passage is kept only if it is on its page, word for word
   |
@@ -63,8 +68,8 @@ document_researcher  the Self-RAG subgraph, over the run's documents only:
 research_check       stops the run if every web search failed, instead of writing from nothing
   |
   v
-writer               one outline call, then one call per section, given only that section's
-  |                  findings; every citation is checked against them in code
+writer               one outline call (honouring `report_format` when set), then one call per section,
+  |                  given only that section's findings; every citation is checked against them in code
   v
 critic               cuts sections at markers into cited units (uncited sentences fail at once),
   |                  splits units into claims (P-07 v2), checks each via citation-checker-mcp
@@ -205,6 +210,7 @@ graph/
   retrieval.py           keyword and meaning search, merged by rank
   routing.py             route_after_critic and route_after_approval
   checkpointer.py        open_checkpointer: AsyncSqliteSaver in WAL mode with model allowlist
+  preferences.py         open_preference_store & PreferenceStore: AsyncSqliteStore in WAL mode for defaults
   run_budget.py          a run's request budget, sized to its plan and post-plan steps
   schemas.py             what each model call must return
   state.py               what a run keeps between steps
@@ -212,7 +218,7 @@ graph/
   report.py              renders a brief as Markdown
   self_rag/              the Self-RAG subgraph: its state, nodes, and wiring
   prompts/               prompt text, one module per prompt group, each with a version
-  nodes/                 planner, web researcher, document researcher, writer, critic, human_approval, finalize
+  nodes/                 load_preferences, planner, web researcher, document researcher, writer, critic, human_approval, finalize
 shared/                  rules the graph and the servers both use: the copy check, vendor errors, ClaimCheck
 mcp_servers/
   search_mcp/            web_search and fetch_page; its own settings; the address check
@@ -229,6 +235,8 @@ tests/
   unit/                  scripted tests: no keys, no network
   live/                  real API checks, run on request
 notebooks/
+  phase_07.ipynb         the Phase 7 live run with AsyncSqliteStore preferences + AsyncSqliteSaver checkpoints
+  phase_07_brief.md      the Phase 7 preference-driven, human-approved brief
   phase_06.ipynb         the Phase 6 live run across 3 SQLite checkpoint sessions (pause, reject/P-06, approve)
   phase_06_brief.md      the Phase 6 human-approved brief
   phase_05.ipynb         the Phase 5 verified brief run, record, and outside test review
@@ -254,7 +262,7 @@ data/                    your uploads and the vector store; ignored by git
 | 4 | Your own PDFs as a second source, through a Self-RAG subgraph | Done |
 | 5 | Every claim checked against its cited passage; failed claims revised | Done |
 | 6 | Human approval before release; runs survive a restart | Done |
-| 7 | Preferences that carry over between runs | Planned |
+| 7 | Preferences that carry over between runs | Done |
 | 8 | REST API (FastAPI) | Planned |
 | 9 | Background jobs and live progress | Planned |
 | 10 | Metrics from traces, evaluation, a user trial | Planned |
