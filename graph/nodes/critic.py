@@ -139,7 +139,7 @@ def conflict_questions(
 
 
 def sentence_omitted_by_claims(sentence: str, unit_claims: list[str]) -> bool:
-    """True when a sentence in a multi-sentence unit has zero content-word overlap (F-14)."""
+    """True when a sentence in a multi-sentence unit lacks substantive overlap (F-14)."""
     sentence_words = set(re.findall(r"[a-z0-9]{3,}", sentence.lower()))
     if len(sentence_words) < 2:
         return False
@@ -148,7 +148,8 @@ def sentence_omitted_by_claims(sentence: str, unit_claims: list[str]) -> bool:
         for claim in unit_claims
         for word in re.findall(r"[a-z0-9]{3,}", claim.lower())
     }
-    return not (sentence_words & claim_words)
+    overlap = sentence_words & claim_words
+    return not overlap or len(overlap) == 1
 
 
 async def split_section(
@@ -368,7 +369,7 @@ async def critic_node(
     sections_with_units = [index for index, cut in cut_sections.items() if cut.units]
     eligible_questions = (
         conflict_questions(state.get("sub_questions", []), findings)
-        if is_round_zero and "conflicts" not in state
+        if is_round_zero and state.get("conflicts") is None
         else []
     )
 
@@ -507,6 +508,6 @@ async def critic_node(
         "revise_count": revise_count,
         "loop_stop_reason": stop_reason,
     }
-    if is_round_zero and "conflicts" not in state:
+    if is_round_zero and state.get("conflicts") is None:
         update["conflicts"] = conflicts_task.result() if conflicts_task else []
     return update
