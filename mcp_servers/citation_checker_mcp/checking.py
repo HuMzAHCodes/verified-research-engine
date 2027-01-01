@@ -56,7 +56,7 @@ from shared.claim_check import (
     checks_in_claim_order,
 )
 from shared.schema_repair import describe_schema_failure, repair_instruction
-from shared.text_matching import occurs_in
+from shared.text_matching import occurs_in, quote_is_substantive
 from shared.vendor_errors import (
     RATE_LIMIT_WAIT_SECONDS,
     daily_quota_used_up,
@@ -90,7 +90,11 @@ def apply_quote_check(check: ClaimCheck, source_text: str) -> ClaimCheck:
     support, so only a supported verdict carries one.
     """
     if check.verdict == PASSING_VERDICT:
-        if check.quote.strip() and occurs_in(check.quote, source_text):
+        if (
+            check.quote.strip()
+            and quote_is_substantive(check.quote)
+            and occurs_in(check.quote, source_text)
+        ):
             return check
         return ClaimCheck(verdict="unsupported", quote="", reason=QUOTE_NOT_FOUND_REASON)
     return check.model_copy(update={"quote": ""})
